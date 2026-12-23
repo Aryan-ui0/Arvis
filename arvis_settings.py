@@ -1,0 +1,55 @@
+"""Personal settings, read from arvis_settings.json if that file exists.
+
+Copy arvis_settings.example.json to arvis_settings.json and edit it.
+Restart ARVIS after changing it.
+"""
+
+import json
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SETTINGS_FILE = os.path.join(HERE, "arvis_settings.json")
+
+DEFAULTS = {
+    # Extra folders to look for projects in.
+    "project_folders": [],
+    # Nicknames for projects, e.g. {"portfolio": "D:/code/my-site"}.
+    "projects": {},
+    "modes": {
+        "study": {
+            "apps": ["vs code"],
+            "websites": ["leetcode"],
+            "volume_down": 20,
+            "minutes": 45,
+            "message": "Your study session is over. Take a break."
+        }
+    }
+}
+
+
+def load_settings(path=SETTINGS_FILE):
+
+    settings = json.loads(json.dumps(DEFAULTS))
+
+    try:
+        # utf-8-sig: Notepad may add an invisible mark at the start.
+        with open(path, encoding="utf-8-sig") as file:
+            personal = json.load(file)
+    except FileNotFoundError:
+        return settings
+    except (OSError, ValueError) as error:
+        print(f"\n[SETTINGS] {os.path.basename(path)} was ignored: {error}")
+        return settings
+
+    for name, default in DEFAULTS.items():
+        value = personal.get(name, default) if isinstance(personal, dict) else default
+        if type(value) is type(default):
+            settings[name] = value
+        else:
+            print(f"\n[SETTINGS] '{name}' was ignored: wrong kind of value.")
+
+    settings["modes"] = {
+        str(name).lower(): mode
+        for name, mode in settings["modes"].items() if isinstance(mode, dict)
+    }
+    return settings

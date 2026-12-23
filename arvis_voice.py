@@ -9,6 +9,7 @@ import threading
 import wave
 import json
 import traceback
+from datetime import datetime
 
 import numpy as np
 import pyaudio
@@ -22,7 +23,7 @@ from groq import Groq
 from pywebrtc_audio import AudioProcessor
 
 from computer_control import (
-    ActionResult, TOOLS, clean_phrase, execute_action, handle_command
+    ActionResult, REMINDERS, TOOLS, clean_phrase, execute_action, handle_command
 )
 
 
@@ -210,6 +211,16 @@ CAPABILITIES:
 - If a tool fails or no tool fits the request, say so honestly.
 - Your replies are read aloud, so write plain sentences with no markdown, lists or emoji.
 """
+
+def system_message():
+
+    now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+
+    return {
+        "role": "system",
+        "content": f"{SYSTEM_INSTRUCTION}\nThe user's local time is {now}."
+    }
+
 
 # The conversation so far, without the system instruction.
 history = []
@@ -543,6 +554,11 @@ class SpeechSession:
 
 def remember(turn):
 
+    # Copied text is long. Keep it for one follow-up question, then drop it.
+    for item in history:
+        if item["role"] == "tool" and len(item["content"]) > 500:
+            item["content"] = '{"status": "done", "detail": "No longer available."}'
+
     history.extend(turn)
 
     starts = [i for i, item in enumerate(history) if item["role"] == "user"]
@@ -581,7 +597,7 @@ def describe_error(error):
     return "Something went wrong on my end. Try that again."
 
 
-def stream_reply(turn, session, reply):
+def stream_reply(turn, session, reply, allow_tools=True):
     """Stream one model response. Returns its text and any tool calls."""
 
     text = ""
@@ -589,10 +605,9 @@ def stream_reply(turn, session, reply):
 
     response = client.chat.completions.create(
         model=MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_INSTRUCTION}, *history, *turn
-        ],
+        messages=[system_message(), *history, *turn],
         tools=TOOLS,
+        tool_choice="auto" if allow_tools else "none",
         temperature=0.7,
         # Hidden reasoning counts towards this limit too, so keep it brief.
         reasoning_effort="low",
@@ -657,6 +672,7 @@ def ask_model(question):
     results = []
     waiting = []
     retried = False
+    allow_tools = True
 
     def add_line(text):
         line = (" " if reply else "") + text
@@ -671,7 +687,7 @@ def ask_model(question):
         while rounds < MAX_TOOL_ROUNDS and not session.interrupted:
 
             try:
-                text, calls = stream_reply(turn, session, reply)
+                text, calls = stream_reply(turn, session, reply, allow_tools)
             except groq.APIError as error:
                 # The model occasionally writes a tool call Groq can't read.
                 if "tool_use_failed" in str(error) and not retried:
@@ -680,6 +696,10 @@ def ask_model(question):
                 raise
 
             rounds += 1
+
+            # The server should already prevent this; never rely on it alone.
+            if not allow_tools:
+                calls = []
 
             if session.interrupted or not calls:
                 if text:
@@ -708,7 +728,13 @@ def ask_model(question):
 
             for call in calls:
 
-                result = run_tool_call(call)
+                if allow_tools:
+                    result = run_tool_call(call)
+                else:
+                    result = ActionResult(False, "Skipped. Ask for it separately.")
+
+                if result.private_text:
+                    allow_tools = False
 
                 if result.needs_confirmation:
                     waiting.append(result)
@@ -720,9 +746,10 @@ def ask_model(question):
                 turn.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "content": json.dumps(
-                        {"status": status, "detail": result.message}
-                    )
+                    "content": json.dumps({
+                        "status": status,
+                        "detail": result.private_text or result.message
+                    }, ensure_ascii=False)
                 })
 
             if waiting:
@@ -963,10 +990,23 @@ def handle_input(text, typed=False):
 # MAIN SYSTEM
 # ==================================================
 
+def announce_reminders():
+
+    # Not while a yes is awaited: "yes" could be meant for the reminder.
+    if pending_actions and time.monotonic() < pending_until:
+        return
+
+    for message in REMINDERS.take_due():
+        emit_ui_event("attention")
+        say(message)
+
+
 def run_once():
-    """Wait briefly for a typed or spoken request and handle it."""
+    """Announce reminders, then wait briefly for a request and handle it."""
 
     global active
+
+    announce_reminders()
 
     try:
         if audio_available:

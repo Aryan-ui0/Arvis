@@ -73,6 +73,9 @@ def main():
             window.add_message("YOU", value, True)
         elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
+        elif event == "attention":
+            # Flashes the taskbar button if the window is in the background.
+            QApplication.alert(window)
 
     bridge.event_received.connect(handle_engine_event)
 
