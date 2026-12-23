@@ -14,8 +14,8 @@ DEFAULTS = {
     # "local" hears "Hey Jarvis" on this laptop. "cloud" is the old way, which
     # sends everything the microphone picks up to Groq.
     "wake_word": "local",
-    # Lower (e.g. 0.3) wakes more easily, higher (e.g. 0.7) has fewer false alarms.
-    "wake_threshold": 0.5,
+    # Lower (e.g. 0.15) wakes more easily, higher (e.g. 0.6) has fewer false alarms.
+    "wake_threshold": 0.3,
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 0,
     # The Groq model that looks at the screen.

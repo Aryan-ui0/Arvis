@@ -60,3 +60,14 @@ like a password or key, but it can't recognise every one.
 "Hey Jarvis" detection uses a model from
 [openWakeWord](https://github.com/dscripka/openWakeWord) by David Scripka,
 licensed CC BY-NC-SA 4.0 (non-commercial use). It is downloaded on first start.
+
+## If "Hey Jarvis" doesn't work
+
+While waiting, the terminal prints a line every 15 seconds such as
+`[MIC] Loudest sound 12.0%, best match 0.24 (wakes at 0.3)`.
+
+- **Almost silent:** choose the right microphone in Windows sound settings and
+  allow desktop apps to use it under Privacy & security > Microphone.
+- **Loud enough but a low match:** lower `wake_threshold` in `arvis_settings.json`.
+- **No such line:** the wake word isn't running. Look for `WAKE WORD ERROR` or
+  `AUDIO ERROR` above it.

@@ -363,11 +363,12 @@ class AssistantTests(unittest.TestCase):
 
     # Wake word
 
-    def wake(self, transcript, heard=True):
+    def wake(self, transcript, heard=True, score=0.5):
         voice.active = False
         voice.audio_available = True
         voice.wake_detector = MagicMock()
         voice.wake_detector.heard.return_value = heard
+        voice.wake_detector.score = score
         for _ in range(50):
             voice.wake_queue.put(bytes(320))
         with patch.object(voice, "transcribe_audio", return_value=transcript) as sent, \
@@ -396,6 +397,22 @@ class AssistantTests(unittest.TestCase):
             say.assert_not_called()
             self.assertFalse(voice.active)
             self.assertEqual(self.events[-1], ("state", "DEAFENED"))
+
+    def test_misspelled_name_is_accepted_when_the_laptop_is_sure(self):
+        for text, reply in (("Hey, Charles, open Chrome.", "Opened chrome."),
+                            ("Hey Javus.", "What do you need"), ("", "What do you need")):
+            _, say = self.wake(text, score=0.95)
+            self.assertTrue(voice.active, text)
+            self.assertIn(reply, say.call_args.args[0])
+        for text in ("Hey Travis, how are you?", "the weather is nice"):
+            self.wake(text, score=0.95)
+            self.assertFalse(voice.active, text)
+
+    def test_silent_microphone_is_reported(self):
+        voice.mic_report.update(since=time.monotonic() - 60, loudest=0, score=0.0)
+        with patch("builtins.print") as shown:
+            voice.report_microphone(np.zeros(1600, dtype=np.int16), 0.0)
+        self.assertIn("almost silent", shown.call_args.args[0])
 
     def test_failed_wake_word_setup_never_uses_the_cloud(self):
         with patch.object(voice, "WakeWordDetector", side_effect=OSError("offline")):

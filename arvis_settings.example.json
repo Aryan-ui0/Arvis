@@ -1,6 +1,6 @@
 {
   "wake_word": "local",
-  "wake_threshold": 0.5,
+  "wake_threshold": 0.3,
   "auto_sleep_minutes": 0,
   "project_folders": ["D:/code"],
   "projects": {

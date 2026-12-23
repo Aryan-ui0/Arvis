@@ -288,6 +288,8 @@ def create_audio_callback():
 
                 frame = clean[start:start + FRAME_SIZE]
                 frame_bytes = frame.tobytes()
+                # The wake word model copes better without noise reduction.
+                raw_bytes = near[start:start + FRAME_SIZE].tobytes()
 
                 is_speech = microphone_enabled.is_set() and vad.is_speech(frame_bytes, RATE)
 
@@ -314,7 +316,7 @@ def create_audio_callback():
 
                     if microphone_enabled.is_set() and not speaking_event.is_set():
                         try:
-                            wake_queue.put_nowait(frame_bytes)
+                            wake_queue.put_nowait(raw_bytes)
                         except queue.Full:
                             pass
 
@@ -986,6 +988,37 @@ WAKE_CONFIRMED = re.compile(
 )
 
 
+WAKE_SURE = 0.8
+WAKE_MISSPELLED = re.compile(r"\bhey\W+(?!travis\b)\w+\b", re.IGNORECASE)
+
+# Shown in the console, to help find out why ARVIS isn't waking up.
+MIC_REPORT_SECONDS = 15
+mic_report = {"since": 0.0, "loudest": 0, "score": 0.0}
+
+
+def report_microphone(samples, score):
+
+    mic_report["loudest"] = max(
+        mic_report["loudest"], int(np.abs(samples.astype(np.int32)).max())
+    )
+    mic_report["score"] = max(mic_report["score"], score)
+
+    if time.monotonic() - mic_report["since"] < MIC_REPORT_SECONDS:
+        return
+
+    if mic_report["since"]:
+
+        loudness = mic_report["loudest"] * 100 / 32768
+        line = f"[MIC] Loudest sound {loudness:.1f}%, best match {mic_report['score']:.2f}"
+
+        if loudness < 0.2:
+            line += " - almost silent. Is the right microphone set in Windows?"
+
+        print(f"{line} (wakes at {SETTINGS['wake_threshold']})")
+
+    mic_report.update(since=time.monotonic(), loudest=0, score=0.0)
+
+
 def reset_wake_word():
 
     clear_queue(wake_queue)
@@ -1018,16 +1051,29 @@ def wait_for_wake_word():
 
     wake_lead.extend(frames)
 
-    if not wake_detector.heard(np.frombuffer(b"".join(frames), dtype=np.int16)):
+    samples = np.frombuffer(b"".join(frames), dtype=np.int16)
+    heard = wake_detector.heard(samples)
+    score = wake_detector.score
+    report_microphone(samples, score)
+
+    if not heard:
         return None
 
-    print("\n[WAKE WORD] Heard on this laptop.")
+    print(f"\n[WAKE WORD] Heard on this laptop (match {score:.2f}).")
     emit_ui_event("state", "LISTENING")
 
     text = transcribe_audio(get_utterance(wake_queue, wake_lead))
     reset_wake_word()
 
     match = WAKE_CONFIRMED.search(text)
+
+    # When the laptop is sure, an odd spelling or a failed transcription
+    # should not stop ARVIS from answering.
+    if not match and score >= WAKE_SURE:
+        match = WAKE_MISSPELLED.search(text) if text else re.match("", text)
+
+    if not match:
+        print(f"[WAKE WORD] Ignored, it sounded like: {text!r}")
 
     if not match or not microphone_enabled.is_set():
         emit_idle_state()
