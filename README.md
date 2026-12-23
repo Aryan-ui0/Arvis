@@ -20,6 +20,9 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - "Open my UniLoop project" (opens it in VS Code)
 - "Study mode"
 - Copy some text or an error, then say "explain this"
+- "What's this error?" or "explain the code on my screen"
+- "Remember that my exam is on Friday", "what do you remember about me?",
+  "forget everything"
 
 The full list is in `computer_control.py`; nothing else can run.
 
@@ -33,9 +36,17 @@ Copy `arvis_settings.example.json` to `arvis_settings.json`, edit it and restart
 ## Privacy
 
 Speech recognition and the AI model run on Groq, and the voice comes from
-Microsoft. While the microphone is on, speech it picks up is sent to Groq, even
-before "Hey Jarvis", because that is how the wake phrase is recognised. Turn the
-microphone off in the window to stop this.
+Microsoft.
+
+- **Before "Hey Jarvis":** the wake phrase is recognised on your laptop. Sound
+  is sent to Groq only after it is heard, starting about two seconds before.
+- **After "Hey Jarvis":** everything the microphone picks up is sent to Groq
+  until you say "go to sleep". Set `auto_sleep_minutes` in
+  `arvis_settings.json` to do this automatically.
+- **"What's this error?"** sends one picture of your main screen to Groq. It is
+  not saved on the laptop. Close anything private first.
+- **Saved facts** are kept in `arvis_data/memory.json` and sent to Groq with
+  each question. ARVIS refuses passwords it recognises.
 
 "Explain this" sends the text you copied to Groq. ARVIS refuses text that looks
 like a password or key, but it can't recognise every one.
@@ -43,3 +54,9 @@ like a password or key, but it can't recognise every one.
 ## Tests
 
 `.venv\Scripts\python -m unittest discover tests` needs no key or microphone.
+
+## Credits
+
+"Hey Jarvis" detection uses a model from
+[openWakeWord](https://github.com/dscripka/openWakeWord) by David Scripka,
+licensed CC BY-NC-SA 4.0 (non-commercial use). It is downloaded on first start.

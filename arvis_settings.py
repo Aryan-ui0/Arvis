@@ -11,6 +11,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(HERE, "arvis_settings.json")
 
 DEFAULTS = {
+    # "local" hears "Hey Jarvis" on this laptop. "cloud" is the old way, which
+    # sends everything the microphone picks up to Groq.
+    "wake_word": "local",
+    # Lower (e.g. 0.3) wakes more easily, higher (e.g. 0.7) has fewer false alarms.
+    "wake_threshold": 0.5,
+    # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
+    "auto_sleep_minutes": 0,
+    # The Groq model that looks at the screen.
+    "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.
     "project_folders": [],
     # Nicknames for projects, e.g. {"portfolio": "D:/code/my-site"}.
@@ -43,7 +52,10 @@ def load_settings(path=SETTINGS_FILE):
 
     for name, default in DEFAULTS.items():
         value = personal.get(name, default) if isinstance(personal, dict) else default
-        if type(value) is type(default):
+        numbers = (int, float)
+        if type(value) is type(default) or (
+            type(value) in numbers and type(default) in numbers
+        ):
             settings[name] = value
         else:
             print(f"\n[SETTINGS] '{name}' was ignored: wrong kind of value.")

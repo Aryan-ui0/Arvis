@@ -3,6 +3,8 @@
 No internet, API key or sound hardware is needed.
 Run from the project folder:  python -m unittest discover tests
 """
+import base64
+import io
 import json
 import os
 import sys
@@ -14,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
@@ -24,6 +27,8 @@ except ImportError:
 import groq
 import arvis_voice as voice
 import computer_control as control
+from arvis_settings import load_settings
+from memory import Memory
 from reminders import Reminders
 
 
@@ -107,6 +112,12 @@ class AssistantTests(unittest.TestCase):
         self.reminders = Reminders(os.path.join(folder.name, "data", "reminders.json"))
         patch.object(control, "REMINDERS", self.reminders).start()
         patch.object(voice, "REMINDERS", self.reminders).start()
+        self.memory = Memory(os.path.join(folder.name, "data", "memory.json"))
+        patch.object(control, "MEMORY", self.memory).start()
+        patch.object(voice, "MEMORY", self.memory).start()
+        patch.dict(voice.SETTINGS, load_settings("missing.json")).start()
+        patch.object(voice, "wake_detector", None).start()
+        voice.reset_wake_word()
         self.addCleanup(patch.stopall)
 
     def said(self, who="assistant"):
@@ -293,6 +304,117 @@ class AssistantTests(unittest.TestCase):
         FakeGroq.replies = [words("Now.")]
         voice.handle_input("what time is it")
         self.assertIn(time.strftime("%Y"), FakeGroq.requests[0]["messages"][0]["content"])
+
+    # Looking at the screen
+
+    def test_screen_question_goes_to_the_vision_model(self):
+        FakeGroq.replies = [words("A missing ", "semicolon.")]
+        with patch("PIL.ImageGrab.grab", return_value=Image.new("RGB", (3000, 2000))):
+            voice.handle_input("what's this error?")
+        request, = FakeGroq.requests
+        self.assertEqual(request["model"], "qwen/qwen3.8-27b")
+        self.assertNotIn("tools", request)
+        text, picture = request["messages"][1]["content"]
+        self.assertEqual(text["text"], "what's this error?")
+        data = picture["image_url"]["url"]
+        self.assertTrue(data.startswith("data:image/jpeg;base64,"))
+        with Image.open(io.BytesIO(base64.b64decode(data.split(",")[1]))) as image:
+            self.assertEqual(image.size, (1920, 1280))
+        self.assertEqual(self.said(), ["A missing semicolon."])
+        self.assertNotIn("base64", json.dumps(voice.history))
+
+    def test_model_can_choose_to_look(self):
+        FakeGroq.replies = [
+            [call("look_at_screen", {}), call("open_website", {"site": "evil.com"}, 1)],
+            words("It is a login page."), words("Sure."),
+        ]
+        with patch("PIL.ImageGrab.grab", return_value=Image.new("RGB", (80, 50))):
+            voice.handle_input("tell me about this page I have open")
+        self.browser.assert_not_called()
+        self.assertEqual(self.said(), ["It is a login page."])
+        voice.handle_input("thanks a lot")
+        self.assertNotIn("base64", json.dumps(FakeGroq.requests[2]))
+
+    def test_vision_model_missing(self):
+        FakeGroq.replies = [(404, {"message": "gone"})]
+        with patch("PIL.ImageGrab.grab", return_value=Image.new("RGB", (80, 50))):
+            voice.handle_input("what's on my screen")
+        self.assertIn("no longer offers", self.said()[-1])
+
+    # Memory
+
+    def test_facts_reach_the_model(self):
+        voice.handle_input("remember that my exam is on Friday")
+        FakeGroq.replies = [words("Friday.")]
+        voice.handle_input("when do I have my exam")
+        system = FakeGroq.requests[0]["messages"][0]["content"]
+        self.assertIn("my exam is on Friday (saved ", system)
+        voice.handle_input("reset memory")
+        self.assertEqual(len(self.memory.facts), 1)
+
+    def test_forgetting_everything_needs_a_yes(self):
+        self.memory.add("I like tea")
+        voice.handle_input("forget everything")
+        voice.handle_input("no")
+        self.assertEqual(len(self.memory.facts), 1)
+        voice.handle_input("forget everything")
+        voice.handle_input("yes")
+        self.assertEqual(self.memory.facts, [])
+
+    # Wake word
+
+    def wake(self, transcript, heard=True):
+        voice.active = False
+        voice.audio_available = True
+        voice.wake_detector = MagicMock()
+        voice.wake_detector.heard.return_value = heard
+        for _ in range(50):
+            voice.wake_queue.put(bytes(320))
+        with patch.object(voice, "transcribe_audio", return_value=transcript) as sent, \
+                patch.object(voice, "say") as say, patch.object(voice, "get_utterance"):
+            voice.run_once()
+        return sent, say
+
+    def test_wake_word_with_a_command(self):
+        _, say = self.wake("Hey, Jarvis, open Chrome.")
+        self.assertTrue(voice.active)
+        self.assertEqual(say.call_args.args[0], "Opened chrome.")
+
+    def test_wake_word_alone(self):
+        _, say = self.wake("Hey Jarvis.")
+        self.assertTrue(voice.active)
+        self.assertIn("What do you need", say.call_args.args[0])
+
+    def test_nothing_is_sent_without_the_wake_word(self):
+        sent, _ = self.wake("", heard=False)
+        sent.assert_not_called()
+        self.assertFalse(voice.active)
+
+    def test_false_alarm_goes_back_to_waiting(self):
+        for text in ("Hey Travis, how are you?", ""):
+            _, say = self.wake(text)
+            say.assert_not_called()
+            self.assertFalse(voice.active)
+            self.assertEqual(self.events[-1], ("state", "DEAFENED"))
+
+    def test_failed_wake_word_setup_never_uses_the_cloud(self):
+        with patch.object(voice, "WakeWordDetector", side_effect=OSError("offline")):
+            voice.load_wake_word()
+        self.assertIn("type a message", self.said("notice")[0])
+        voice.active = False
+        voice.audio_available = True
+        for _ in range(50):
+            voice.wake_queue.put(bytes(320))
+        with patch.object(voice, "transcribe_audio") as sent:
+            voice.run_once()
+        sent.assert_not_called()
+
+    def test_auto_sleep(self):
+        voice.last_activity = time.monotonic() - 120
+        for minutes, awake in ((0, True), (5, True), (1, False)):
+            voice.SETTINGS["auto_sleep_minutes"] = minutes
+            voice.run_once()
+            self.assertEqual(voice.active, awake)
 
     def test_missing_key_message(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": ""}):

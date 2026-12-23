@@ -11,3 +11,4 @@ miniaudio>=1.61,<2
 edge-tts>=7.2,<8
 pillow>=11
 pyperclip>=1.9,<2
+onnxruntime>=1.20,<2

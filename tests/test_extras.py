@@ -16,6 +16,7 @@ from PIL import Image
 
 import arvis_settings
 import computer_control as control
+from memory import MAX_FACTS, Memory
 from reminders import Reminders, describe_duration, next_time
 
 
@@ -36,6 +37,8 @@ class ExtrasTests(unittest.TestCase):
         self.saved = os.path.join(self.home, "data", "reminders.json")
         self.reminders = Reminders(self.saved)
         patch.object(control, "REMINDERS", self.reminders).start()
+        self.memory = Memory(os.path.join(self.home, "data", "memory.json"))
+        patch.object(control, "MEMORY", self.memory).start()
         patch.dict(control.SETTINGS, arvis_settings.load_settings("missing.json")).start()
         self.addCleanup(patch.stopall)
 
@@ -206,6 +209,64 @@ class ExtrasTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8-sig") as file:
             json.dump({"modes": {"Gym": {}}}, file)
         self.assertEqual(list(arvis_settings.load_settings(path)["modes"]), ["gym"])
+
+    # Memory
+
+    def test_remember_and_forget(self):
+        for text, fact in (("remember that I like tea", "I like tea"),
+                           ("Remember my project is called Arvis.", "my project is called Arvis")):
+            self.assertTrue(control.handle_command(text).ok)
+            self.assertEqual(self.memory.facts[-1]["fact"], fact)
+        control.remember_fact("I LIKE TEA")
+        self.assertEqual(len(Memory(self.memory.path).facts), 2)
+        self.assertIn("I like tea", control.handle_command("what do you remember about me").message)
+        self.assertFalse(control.forget_fact("coffee").ok)
+        self.assertFalse(control.forget_fact("").ok)
+        self.assertTrue(control.forget_fact("tea").ok)
+        self.assertEqual(len(self.memory.facts), 1)
+
+    def test_not_mistaken_for_memory(self):
+        for text in ("remember to call mom", "do you remember that movie", "forget it",
+                     "remember when we met"):
+            self.assertIsNone(control.handle_command(text), text)
+
+    def test_secrets_and_limits(self):
+        for fact in ("my password is hunter2", "my ATM PIN is 1234", "gsk_abcdefghijklmnop",
+                     "x" * 500, ""):
+            self.assertFalse(control.remember_fact(fact).ok, fact)
+        for number in range(MAX_FACTS + 3):
+            control.remember_fact(f"fact {number}")
+        self.assertEqual(len(self.memory.facts), MAX_FACTS)
+
+    def test_damaged_memory_is_kept_aside(self):
+        self.memory.add("x")
+        with open(self.memory.path, "w") as file:
+            file.write("{oops")
+        self.assertEqual(Memory(self.memory.path).facts, [])
+        self.assertTrue(os.path.exists(self.memory.path + ".damaged"))
+
+    # Looking at the screen
+
+    def test_screen_questions(self):
+        for text in ("what's this error", "What\u2019s this error?", "look at my screen",
+                     "what's on my screen", "explain the code on my screen", "what am I looking at"):
+            self.assertTrue(control.LOOK.fullmatch(control.clean_phrase(text).lower()), text)
+        for text in ("open notepad on my screen", "take a ss of my screen", "what's the time"):
+            self.assertFalse(control.LOOK.fullmatch(text), text)
+
+    def test_window_returns_even_if_capture_fails(self):
+        with patch.object(control, "before_look") as before, patch.object(control, "after_look") as after, \
+                patch("PIL.ImageGrab.grab", side_effect=OSError()):
+            self.assertFalse(control.look_at_screen().ok)
+        before.assert_called_once()
+        after.assert_called_once()
+
+    def test_wake_word_downloads_are_checked(self):
+        import wakeword
+        with patch.object(wakeword.urllib.request, "urlopen", return_value=io.BytesIO(b"bad")):
+            with self.assertRaises(ValueError):
+                wakeword.get_model("embedding_model.onnx", self.home)
+        self.assertEqual(os.listdir(self.home), [])
 
     # Clipboard
 
