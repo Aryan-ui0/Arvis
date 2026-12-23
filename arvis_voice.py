@@ -7,7 +7,9 @@ import asyncio
 import queue
 import threading
 import wave
-from computer_control import handle_command
+import json
+import traceback
+
 import numpy as np
 import pyaudio
 import webrtcvad
@@ -15,8 +17,13 @@ import miniaudio
 import edge_tts
 
 from dotenv import load_dotenv
+import groq
 from groq import Groq
 from pywebrtc_audio import AudioProcessor
+
+from computer_control import (
+    ActionResult, TOOLS, clean_phrase, execute_action, handle_command
+)
 
 
 # ==================================================
@@ -25,21 +32,34 @@ from pywebrtc_audio import AudioProcessor
 
 load_dotenv()
 
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
-if not GROQ_API_KEY:
-    raise ValueError("GROQ_API_KEY missing from .env")
+class SetupError(RuntimeError):
+    """A problem the user can fix, shown as a plain message."""
 
-client = Groq(
-    api_key=GROQ_API_KEY,
-    timeout=20.0,
-    max_retries=0
-)
+
+def create_client():
+
+    key = (os.getenv("GROQ_API_KEY") or "").strip()
+
+    if not key:
+        raise SetupError(
+            "GROQ_API_KEY is missing. Create a file called .env next to "
+            "main.py containing GROQ_API_KEY=your-key, then restart ARVIS."
+        )
+
+    return Groq(api_key=key, timeout=20.0, max_retries=0)
+
+
+# Created by start_arvis(), so the window can open even if the key is missing.
+client = None
 
 MODEL = "openai/gpt-oss-120b"
 VOICE = "en-GB-RyanNeural"
 
-MAX_UTTERANCE_SECONDS = 8
+MAX_UTTERANCE_SECONDS = 15
+MAX_TOOL_ROUNDS = 4
+HISTORY_TURNS = 10
+CONFIRM_SECONDS = 30
 
 RATE = 16000
 CHANNELS = 1
@@ -48,10 +68,12 @@ FRAME_SIZE = RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SIZE * 2
 
 INTERRUPT_VAD_FRAMES = 12
-END_SILENCE_FRAMES = 55
-CAPTURE_TAIL_FRAMES = 40
+END_SILENCE_FRAMES = 80
+# Longer than END_SILENCE_FRAMES, so the end of a sentence is always seen.
+CAPTURE_TAIL_FRAMES = 90
+MIN_SPEECH_FRAMES = 12
 
-audio_queue = queue.Queue(maxsize=1200)
+audio_queue = queue.Queue(maxsize=2000)
 
 # UI integration: the desktop app sets this callback and feeds typed commands.
 ui_event_callback = None
@@ -67,7 +89,7 @@ def emit_ui_event(event, value=""):
         try:
             callback(event, value)
         except Exception as error:
-            print("\\n[UI EVENT ERROR]", error)
+            print("\n[UI EVENT ERROR]", error)
 
 
 def set_ui_callback(callback):
@@ -85,6 +107,31 @@ def set_microphone_enabled(enabled):
         microphone_enabled.set()
     else:
         microphone_enabled.clear()
+        clear_queue(audio_queue)
+    if not speaking_event.is_set():
+        emit_idle_state()
+
+
+def clear_queue(target):
+    while True:
+        try:
+            target.get_nowait()
+        except queue.Empty:
+            return
+
+
+def emit_idle_state():
+    """Tell the UI what ARVIS is really doing between replies."""
+    if shutdown_event.is_set():
+        return
+    if not audio_available:
+        emit_ui_event("state", "TEXT ONLY")
+    elif not microphone_enabled.is_set():
+        emit_ui_event("state", "MIC OFF")
+    elif active:
+        emit_ui_event("state", "LISTENING")
+    else:
+        emit_ui_event("state", "DEAFENED")
 
 
 def stop_speaking():
@@ -96,6 +143,12 @@ def stop_speaking():
 def request_shutdown():
     shutdown_event.set()
     stop_speaking()
+
+
+# False until "Hey Jarvis" is heard or a message is typed.
+active = False
+# False when no microphone or speaker could be opened.
+audio_available = False
 
 speaking_event = threading.Event()
 interrupt_event = threading.Event()
@@ -151,14 +204,15 @@ RESPONSE STYLE:
 - Write naturally for spoken conversation.
 
 CAPABILITIES:
-- You can control the computer only through your available control module.
-- Never claim to have opened, searched, changed, or executed anything unless the computer-control module confirms it.
-- If a user asks for an action you cannot perform, explain that honestly.
+- You control the laptop only by calling the tools you are given.
+- When the user asks for something a tool can do, call the tool instead of describing it.
+- Never claim to have opened, closed, searched or changed anything unless the tool result says it worked.
+- If a tool fails or no tool fits the request, say so honestly.
+- Your replies are read aloud, so write plain sentences with no markdown, lists or emoji.
 """
 
-messages = [
-    {"role": "system", "content": SYSTEM_INSTRUCTION}
-]
+# The conversation so far, without the system instruction.
+history = []
 
 
 # ==================================================
@@ -283,19 +337,24 @@ def start_audio_engine():
 
     pa = pyaudio.PyAudio()
 
-    callback = create_audio_callback()
+    try:
 
-    stream = pa.open(
-        format=pyaudio.paInt16,
-        channels=CHANNELS,
-        rate=RATE,
-        input=True,
-        output=True,
-        frames_per_buffer=FRAME_SIZE,
-        stream_callback=callback
-    )
+        stream = pa.open(
+            format=pyaudio.paInt16,
+            channels=CHANNELS,
+            rate=RATE,
+            input=True,
+            output=True,
+            frames_per_buffer=FRAME_SIZE,
+            stream_callback=create_audio_callback()
+        )
 
-    stream.start_stream()
+        stream.start_stream()
+
+    except Exception:
+
+        pa.terminate()
+        raise
 
     return pa, stream
 
@@ -335,250 +394,365 @@ def decode_tts_audio(mp3_data):
     return np.asarray(decoded.samples, dtype=np.int16)
 
 
-def add_audio_to_buffer(pcm):
+class SpeechSession:
+    """Speaks one reply, sentence by sentence, and can be interrupted."""
 
-    if interrupt_event.is_set():
-        return
+    current = None
 
-    with playback_lock:
+    def __init__(self):
 
-        if not interrupt_event.is_set():
-            playback_buffer.extend(pcm.tobytes())
+        self.cancelled = threading.Event()
+        self.sentences = queue.Queue()
+        self.pending_text = ""
+        self.worker = None
 
+        SpeechSession.current = self
 
-# ==================================================
-# STREAMING RESPONSE + SPEECH
-# ==================================================
+        with playback_lock:
+            playback_buffer.clear()
+            if not shutdown_event.is_set():
+                interrupt_event.clear()
 
+        playback_finished_event.clear()
+        generation_done_event.clear()
+        speaking_event.set()
 
-def speak_response(question):
+        emit_ui_event("state", "THINKING")
 
-    print("\nYOU:", question)
-    emit_ui_event("user", question)
-    emit_ui_event("state", "THINKING")
+        if audio_available:
+            self.worker = threading.Thread(target=self._generate, daemon=True)
+            self.worker.start()
 
-    messages.append({
-        "role": "user",
-        "content": question
-    })
+    @property
+    def interrupted(self):
+        return interrupt_event.is_set() or self.cancelled.is_set()
 
-    full_answer = []
-    sentence_buffer = []
+    def feed(self, text):
 
-    sentence_queue = queue.Queue()
-    tts_errors = []
+        self.pending_text += text
+        parts = re.split(r"(?<=[.!?])\s+", self.pending_text)
 
-    interrupt_event.clear()
-    playback_finished_event.clear()
-    generation_done_event.clear()
+        for sentence in parts[:-1]:
+            self._queue(sentence)
 
-    with playback_lock:
-        playback_buffer.clear()
+        self.pending_text = parts[-1]
 
-    speaking_event.set()
+    def _queue(self, sentence):
 
-    # ------------------------------------------
-    # TTS WORKER
-    # ------------------------------------------
+        # Symbols such as ** would otherwise be read out.
+        sentence = re.sub(r"[*`#]+", "", sentence).strip()
 
-    def tts_worker():
+        if re.search(r"\w", sentence):
+            self.sentences.put(sentence)
+
+    def _generate(self):
 
         try:
 
             while True:
 
-                sentence = sentence_queue.get()
+                sentence = self.sentences.get()
 
                 if sentence is None:
                     break
 
-                if interrupt_event.is_set():
+                if self.interrupted:
                     continue
 
                 try:
 
-                    print("[TTS] Generating:", sentence)
-
                     mp3_data = asyncio.run(
-                        asyncio.wait_for(
-                            generate_voice(sentence),
-                            timeout=15
-                        )
+                        asyncio.wait_for(generate_voice(sentence), timeout=15)
                     )
-
-                    if interrupt_event.is_set():
-                        continue
 
                     if not mp3_data:
                         continue
 
                     pcm = decode_tts_audio(mp3_data)
 
-                    add_audio_to_buffer(pcm)
-                    if len(pcm):
-                        emit_ui_event("state", "SPEAKING")
+                    with playback_lock:
+                        if self.interrupted:
+                            continue
+                        playback_buffer.extend(pcm.tobytes())
 
-                    print("[TTS] Audio ready.")
+                    emit_ui_event("state", "SPEAKING")
 
                 except Exception as error:
 
-                    tts_errors.append(str(error))
                     print("\nTTS ERROR:", error)
 
         finally:
 
-            generation_done_event.set()
+            # A cancelled session must not end the one that replaced it.
+            if SpeechSession.current is self:
+                generation_done_event.set()
 
-    worker = threading.Thread(
-        target=tts_worker,
-        daemon=True
-    )
+    def finish(self):
+        """Speak whatever is left, wait for playback, then go idle."""
 
-    worker.start()
+        self._queue(self.pending_text)
+        self.pending_text = ""
+        self.sentences.put(None)
 
-    response = None
-
-    try:
-
-        # --------------------------------------
-        # GROQ STREAMING
-        # --------------------------------------
-
-        print("[GROQ] Sending request...")
-
-        response = client.chat.completions.create(
-            model=MODEL,
-            messages=messages,
-            temperature=0.7,
-            max_completion_tokens=350,
-            stream=True
-        )
-
-        print("[GROQ] Connected.")
-
-        for chunk in response:
-
-            if interrupt_event.is_set():
-                break
-
-            delta = chunk.choices[0].delta.content
-
-            if not delta:
-                continue
-
-            full_answer.append(delta)
-            sentence_buffer.append(delta)
-
-            current_text = "".join(sentence_buffer)
-
-            parts = re.split(
-                r"(?<=[.!?])\s+",
-                current_text
-            )
-
-            if len(parts) > 1:
-
-                for sentence in parts[:-1]:
-
-                    sentence = sentence.strip()
-
-                    if sentence and not interrupt_event.is_set():
-                        sentence_queue.put(sentence)
-
-                sentence_buffer = [parts[-1]]
-
-        # --------------------------------------
-        # REMAINING SENTENCE
-        # --------------------------------------
-
-        remaining = "".join(sentence_buffer).strip()
-
-        if remaining and not interrupt_event.is_set():
-            sentence_queue.put(remaining)
-
-    except Exception as error:
-
-        print("\nGROQ ERROR:", error)
-
-        if not full_answer and not interrupt_event.is_set():
-
-            fallback = (
-                "I'm having trouble connecting right now. "
-                "Give me a moment."
-            )
-
-            full_answer.append(fallback)
-            sentence_queue.put(fallback)
-
-    finally:
-
-        if response is not None:
-            try:
-                response.close()
-            except Exception:
-                pass
-
-        # Tell TTS worker there are no more sentences.
-        sentence_queue.put(None)
-
-        # Wait for TTS to finish generating audio.
-        worker.join(timeout=45)
-
-        if worker.is_alive():
-
-            print("\n[TIMEOUT] TTS worker took too long.")
-
-            interrupt_event.set()
-
-        answer = "".join(full_answer).strip()
-
-        if answer:
-
-            messages.append({
-                "role": "assistant",
-                "content": answer
-            })
-
-            if len(messages) > 21:
-                messages[:] = [messages[0]] + messages[-20:]
-
-            print("\nARVIS:", answer)
-            emit_ui_event("assistant", answer)
-
-        # --------------------------------------
-        # WAIT FOR PLAYBACK
-        # --------------------------------------
-
-        if not interrupt_event.is_set() and not worker.is_alive():
-
-            deadline = time.time() + 30
-
-            while time.time() < deadline:
-
-                if playback_finished_event.wait(0.05):
-                    break
-
-                if interrupt_event.is_set():
-                    break
-
-            else:
-
-                print("\n[WARNING] Playback timed out.")
+        if self.worker:
+            self._wait_for_playback()
 
         if interrupt_event.is_set():
-
             print("\n[INTERRUPTED] ARVIS stopped speaking.")
+
+        self.cancelled.set()
 
         with playback_lock:
             playback_buffer.clear()
 
         speaking_event.clear()
-        interrupt_event.clear()
-
+        if not shutdown_event.is_set():
+            interrupt_event.clear()
         generation_done_event.set()
         playback_finished_event.set()
-        if not shutdown_event.is_set():
-            emit_ui_event("state", "LISTENING")
+
+        emit_idle_state()
+
+    def _wait_for_playback(self):
+
+        # There is no limit on reply length. Give up only if the voice is
+        # ready but the speaker has stopped taking audio.
+        last_size = -1
+        last_progress = time.monotonic()
+
+        while not self.interrupted:
+
+            if playback_finished_event.wait(0.05):
+                return
+
+            with playback_lock:
+                size = len(playback_buffer)
+
+            if self.worker.is_alive() or size != last_size:
+                last_size = size
+                last_progress = time.monotonic()
+
+            elif time.monotonic() - last_progress > 3:
+                print("\n[WARNING] The speaker stopped responding.")
+                return
+
+
+# ==================================================
+# REPLIES
+# ==================================================
+
+def remember(turn):
+
+    history.extend(turn)
+
+    starts = [i for i, item in enumerate(history) if item["role"] == "user"]
+
+    # Cut at a user message, so a tool result never loses its tool call.
+    if len(starts) > HISTORY_TURNS:
+        del history[:starts[-HISTORY_TURNS]]
+
+
+def say(text, question=None):
+    """Speak a fixed line without involving the language model."""
+
+    session = SpeechSession()
+
+    print("\nARVIS:", text)
+    emit_ui_event("assistant", text)
+
+    if question:
+        remember([
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": text}
+        ])
+
+    session.feed(text)
+    session.finish()
+
+
+def describe_error(error):
+
+    if isinstance(error, groq.RateLimitError):
+        return "I've hit the Groq usage limit. Give me a minute and try again."
+    if isinstance(error, (groq.AuthenticationError, groq.PermissionDeniedError)):
+        return "Groq rejected my API key. Check the key in your .env file."
+    if isinstance(error, groq.APIConnectionError):
+        return "I can't reach Groq. Check your internet connection."
+    return "Something went wrong on my end. Try that again."
+
+
+def stream_reply(turn, session, reply):
+    """Stream one model response. Returns its text and any tool calls."""
+
+    text = ""
+    calls = {}
+
+    response = client.chat.completions.create(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": SYSTEM_INSTRUCTION}, *history, *turn
+        ],
+        tools=TOOLS,
+        temperature=0.7,
+        # Hidden reasoning counts towards this limit too, so keep it brief.
+        reasoning_effort="low",
+        max_completion_tokens=1024,
+        stream=True
+    )
+
+    try:
+
+        for chunk in response:
+
+            if session.interrupted:
+                break
+
+            if not chunk.choices:
+                continue
+
+            delta = chunk.choices[0].delta
+
+            if delta.content:
+                text += delta.content
+                reply.append(delta.content)
+                session.feed(delta.content)
+
+            for part in delta.tool_calls or []:
+
+                call = calls.setdefault(
+                    part.index, {"id": "", "name": "", "arguments": ""}
+                )
+
+                call["id"] = part.id or call["id"]
+                if part.function:
+                    call["name"] += part.function.name or ""
+                    call["arguments"] += part.function.arguments or ""
+
+    finally:
+
+        response.close()
+
+    return text, [calls[index] for index in sorted(calls)]
+
+
+def run_tool_call(call):
+
+    try:
+        arguments = json.loads(call["arguments"] or "{}")
+        if not isinstance(arguments, dict):
+            raise ValueError("arguments must be an object")
+    except ValueError:
+        return ActionResult(False, "The request was malformed.")
+
+    print(f"\n[COMPUTER CONTROL] {call['name']} {arguments}")
+    return execute_action(call["name"], arguments)
+
+
+def ask_model(question):
+    """Answer a question, using laptop controls when the model asks for them."""
+
+    session = SpeechSession()
+    turn = [{"role": "user", "content": question}]
+    reply = []
+    results = []
+    waiting = []
+    retried = False
+
+    def add_line(text):
+        line = (" " if reply else "") + text
+        reply.append(line)
+        session.feed(line)
+        turn.append({"role": "assistant", "content": text})
+
+    try:
+
+        rounds = 0
+
+        while rounds < MAX_TOOL_ROUNDS and not session.interrupted:
+
+            try:
+                text, calls = stream_reply(turn, session, reply)
+            except groq.APIError as error:
+                # The model occasionally writes a tool call Groq can't read.
+                if "tool_use_failed" in str(error) and not retried:
+                    retried = True
+                    continue
+                raise
+
+            rounds += 1
+
+            if session.interrupted or not calls:
+                if text:
+                    turn.append({"role": "assistant", "content": text})
+                break
+
+            turn.append({
+                "role": "assistant",
+                "content": text,
+                "tool_calls": [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"] or "{}"
+                        }
+                    }
+                    for call in calls
+                ]
+            })
+
+            if text:
+                reply.append(" ")
+                session.feed(" ")
+
+            for call in calls:
+
+                result = run_tool_call(call)
+
+                if result.needs_confirmation:
+                    waiting.append(result)
+                    status = "waiting for the user to confirm; not done yet"
+                else:
+                    results.append(result.message)
+                    status = "done" if result.ok else "failed"
+
+                turn.append({
+                    "role": "tool",
+                    "tool_call_id": call["id"],
+                    "content": json.dumps(
+                        {"status": status, "detail": result.message}
+                    )
+                })
+
+            if waiting:
+                add_line(" ".join(results + [item.message for item in waiting]))
+                break
+
+        if not session.interrupted and not "".join(reply).strip():
+            add_line(" ".join(results) or "I came up blank there. Try asking again.")
+
+    except Exception as error:
+
+        print("\nGROQ ERROR:", repr(error))
+
+        if not session.interrupted:
+            # Actions that already ran are still reported.
+            add_line(" ".join(results + [describe_error(error)]))
+
+    answer = "".join(reply).strip()
+
+    if len(turn) > 1:
+        remember(turn)
+
+    if answer:
+        print("\nARVIS:", answer)
+        emit_ui_event("assistant", answer)
+
+    session.finish()
+
+    if waiting:
+        wait_for_confirmation([item.action for item in waiting])
 
 
 # ==================================================
@@ -586,53 +760,41 @@ def speak_response(question):
 # ==================================================
 
 def get_utterance():
+    """Record one sentence. Returns None if nothing worth transcribing."""
 
     frames = []
+    speech_frames = 0
     silence_frames = 0
-
-    max_frames = MAX_UTTERANCE_SECONDS * 100
 
     vad = webrtcvad.Vad(3)
 
-    try:
+    while len(frames) < MAX_UTTERANCE_SECONDS * 100:
 
-        first_frame = audio_queue.get(timeout=1.2)
-        frames.append(first_frame)
-
-        if vad.is_speech(first_frame, RATE):
-            silence_frames = 0
-        else:
-            silence_frames = 1
-
-        while len(frames) < max_frames:
-
-            try:
-                frame = audio_queue.get(timeout=1.0)
-
-            except queue.Empty:
-                break
-
-            frames.append(frame)
-
-            is_speech = vad.is_speech(frame, RATE)
-
-            if is_speech:
-                silence_frames = 0
-            else:
-                silence_frames += 1
-
-            if silence_frames >= END_SILENCE_FRAMES:
-                break
-
-        if not frames:
+        # Typed messages should not have to wait for the microphone.
+        if shutdown_event.is_set() or not typed_command_queue.empty():
             return None
 
-        audio_bytes = b"".join(frames)
+        try:
+            frame = audio_queue.get(timeout=0.3)
+        except queue.Empty:
+            break
 
-        return np.frombuffer(audio_bytes, dtype=np.int16)
+        frames.append(frame)
 
-    except queue.Empty:
+        if vad.is_speech(frame, RATE):
+            speech_frames += 1
+            silence_frames = 0
+        else:
+            silence_frames += 1
+
+        if silence_frames >= END_SILENCE_FRAMES:
+            break
+
+    # Clicks and leftover silence make Whisper invent words.
+    if speech_frames < MIN_SPEECH_FRAMES:
         return None
+
+    return np.frombuffer(b"".join(frames), dtype=np.int16)
 
 
 def transcribe_audio(samples):
@@ -687,163 +849,211 @@ def listen():
 # WAKE WORD
 # ==================================================
 
+# Whisper often writes "Hey, Jarvis", so punctuation is allowed in between.
+WAKE_WORD = re.compile(r"\bhey\W+(?:jarvis|jervis|jarvi|jarv|arvis)\b", re.IGNORECASE)
+
+
 def is_wake_word(text):
 
-    normalized = re.sub(
-        r"[^a-z ]",
-        "",
-        text.lower()
-    ).strip()
-
-    patterns = [
-        r"\bhey\s+jarvis\b",
-        r"\bhey\s+jervis\b",
-        r"\bhey\s+jarv(?:is)?\b"
-    ]
-
-    return any(
-        re.search(pattern, normalized)
-        for pattern in patterns
-    )
+    return WAKE_WORD.search(text) is not None
 
 
 def remove_wake_word(text):
+    """Return what was said after the wake word."""
 
-    return re.sub(
-        r"\bhey\s+j(?:a)?r?v?i?s\b",
-        "",
-        text,
-        count=1,
-        flags=re.IGNORECASE
-    ).strip(" ,.!?")
+    match = WAKE_WORD.search(text)
 
-def execute_computer_command(text):
+    return (text[match.end():] if match else text).strip(" ,.!?")
+
+
+# ==================================================
+# UNDERSTANDING A REQUEST
+# ==================================================
+
+SLEEP_PHRASES = {
+    "go to sleep", "switch off", "deafen", "deafen yourself", "goodbye",
+    "standby", "standby mode", "go to standby", "stop listening"
+}
+
+RESET_PHRASES = {
+    "reset memory", "reset your memory", "clear memory", "clear your memory"
+}
+
+YES_PHRASES = {
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "do it",
+    "go ahead", "yes do it", "yes go ahead", "yes close it", "close it"
+}
+
+NO_PHRASES = {
+    "no", "nope", "nah", "cancel", "stop", "don't", "never mind", "nevermind",
+    "leave it", "no don't", "no thanks"
+}
+
+# Actions the user has been asked to confirm: (name, arguments).
+pending_actions = []
+pending_until = 0.0
+
+
+def wait_for_confirmation(actions):
+
+    global pending_until
+
+    pending_actions[:] = actions
+    pending_until = time.monotonic() + CONFIRM_SECONDS
+
+
+def take_pending_actions():
+
+    actions = list(pending_actions) if time.monotonic() < pending_until else []
+    pending_actions.clear()
+    return actions
+
+
+def handle_input(text, typed=False):
+    """Deal with one request, whether it was spoken or typed."""
+
+    global active
+
+    print("\nYOU:", text)
+
+    # The window has already shown typed messages.
+    if not typed:
+        emit_ui_event("user", text)
+
+    phrase = re.sub(r"[,.!?]", "", clean_phrase(text).lower())
+    phrase = phrase.replace("\u2019", "'").strip()
+    phrase = re.sub(r"\s+(?:jarvis|jervis|arvis)$", "", phrase)
+
+    # Anything other than a clear yes cancels the pending action.
+    actions = take_pending_actions()
+
+    if actions and phrase in YES_PHRASES:
+        done = [execute_action(name, args, confirmed=True) for name, args in actions]
+        say(" ".join(result.message for result in done), question=text)
+        return
+
+    if actions and phrase in NO_PHRASES:
+        say("Okay, I'll leave it alone.", question=text)
+        return
+
+    if phrase in SLEEP_PHRASES:
+        active = False
+        say("Understood. Say Hey Jarvis when you need me.")
+        return
+
+    if phrase in RESET_PHRASES:
+        history.clear()
+        say("Fresh start. What are we talking about?")
+        return
 
     result = handle_command(text)
 
-    if result:
-        print("\n[COMPUTER CONTROL]", result)
-        speak_response(result)
-        return True
+    if result is None:
+        ask_model(text)
+        return
 
-    return False
+    print("\n[COMPUTER CONTROL]", result.message)
+    say(result.message, question=text)
+
+    if result.needs_confirmation:
+        wait_for_confirmation([result.action])
+
+
 # ==================================================
 # MAIN SYSTEM
 # ==================================================
 
+def run_once():
+    """Wait briefly for a typed or spoken request and handle it."""
+
+    global active
+
+    try:
+        if audio_available:
+            typed_text = typed_command_queue.get_nowait()
+        else:
+            typed_text = typed_command_queue.get(timeout=0.2)
+    except queue.Empty:
+        typed_text = None
+
+    if typed_text:
+        active = True
+        handle_input(typed_text, typed=True)
+        return
+
+    if not audio_available:
+        return
+
+    text = listen()
+
+    if not text or not microphone_enabled.is_set():
+        return
+
+    if active:
+        handle_input(text)
+        return
+
+    if is_wake_word(text):
+
+        active = True
+        command = remove_wake_word(text)
+
+        if command:
+            handle_input(command)
+        else:
+            emit_ui_event("user", text)
+            say("Yes? What do you need?")
+
+
 def start_arvis():
 
-    # Start deafened: only the wake phrase is acted on until activated.
+    global active, audio_available, client
+
+    client = create_client()
     active = False
+    pa = stream = None
 
     print("\n" + "=" * 50)
     print("                 A R V I S")
     print("=" * 50)
 
-    print("Brain       : GROQ (Streaming)")
-    print("Voice       : British English")
-    print("Recognition : Whisper (English only)")
-    print("Echo Cancel : WebRTC AEC3")
+    print("Brain       : Groq (cloud)")
+    print("Recognition : Whisper on Groq (cloud, English only)")
+    print("Voice       : Microsoft Edge TTS (cloud)")
     print("Wake Word   : Hey Jarvis")
-    print("Interrupt   : Voice Activity Detection")
-    print("Response    : Sentence-by-sentence TTS")
 
     print("\nInitializing audio engine...")
 
-    pa, stream = start_audio_engine()
+    try:
 
-    print("Audio engine ready.")
-    print("\nDEAFENED: say 'Hey Jarvis' to activate me.\n")
-    emit_ui_event("state", "DEAFENED")
+        pa, stream = start_audio_engine()
+        audio_available = True
+        print("Audio engine ready. Say 'Hey Jarvis' to activate me.\n")
+
+    except Exception as error:
+
+        audio_available = False
+        print("\nAUDIO ERROR:", error)
+        emit_ui_event(
+            "notice",
+            "I couldn't open your microphone and speakers, so I'm in text-only "
+            "mode. Check them in Windows sound settings, then restart me."
+        )
+
+    emit_idle_state()
 
     try:
 
-        emit_ui_event("state", "DEAFENED")
         while not shutdown_event.is_set():
 
-            # Text typed into the desktop interface is handled by the same
-            # command/conversation pipeline as recognized speech.
             try:
-                typed_text = typed_command_queue.get_nowait()
-            except queue.Empty:
-                typed_text = None
-
-            if typed_text:
-                active = True
-                emit_ui_event("state", "THINKING")
-                if not execute_computer_command(typed_text):
-                    speak_response(typed_text)
-                continue
-
-            text = listen()
-
-            if not text:
-                continue
-
-            normalized = text.lower()
-
-            # WAKE WORD MODE
-
-            if not active:
-
-                if is_wake_word(text):
-
-                    active = True
-                    emit_ui_event("state", "LISTENING")
-
-                    command = remove_wake_word(text)
-
-                    if command:
-                        if not execute_computer_command(command):
-                            speak_response(command)
-                    else:
-                        speak_response("Yes? What do you need?")
-
-                continue
-
-            # ACTIVE CONVERSATION MODE
-
-            if any(
-                phrase in normalized
-                for phrase in [
-                    "jarvis switch off",
-                    "switch off jarvis",
-                    "jarvis deafen",
-                    "deafen yourself jarvis",
-                    "goodbye jarvis",
-                    "go to sleep",
-                    "standby mode"
-                ]
-            ):
-
-                speak_response(
-                    "Understood. I'm deafening myself. Say Hey Jarvis when you need me."
-                )
-
-                active = False
-                emit_ui_event("state", "DEAFENED")
-                print("\n[DEAFENED] Say Hey Jarvis to activate me.")
-                continue
-
-            if "reset memory" in normalized:
-
-                messages[:] = [
-                    {
-                        "role": "system",
-                        "content": SYSTEM_INSTRUCTION
-                    }
-                ]
-
-                speak_response(
-                    "Fresh start. What are we talking about?"
-                )
-
-                continue
-
-            if execute_computer_command(text):
-                continue
-
-            speak_response(text)
+                run_once()
+            except Exception:
+                # One bad request should not take the whole assistant down.
+                traceback.print_exc()
+                speaking_event.clear()
+                emit_idle_state()
+                time.sleep(0.5)
 
     finally:
 
@@ -852,10 +1062,10 @@ def start_arvis():
         speaking_event.clear()
         interrupt_event.set()
 
-        stream.stop_stream()
-        stream.close()
-
-        pa.terminate()
+        if stream is not None:
+            stream.stop_stream()
+            stream.close()
+            pa.terminate()
 
 
 # ==================================================

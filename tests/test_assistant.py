@@ -1,0 +1,310 @@
+"""Conversation tests using a fake Groq server, microphone and speaker.
+
+No internet, API key or sound hardware is needed.
+Run from the project folder:  python -m unittest discover tests
+"""
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:
+    import pyaudio  # noqa: F401
+except ImportError:
+    sys.modules["pyaudio"] = MagicMock(paContinue=0, paInt16=8)
+
+import groq
+import arvis_voice as voice
+import computer_control as control
+
+
+def words(*parts):
+    return [{"content": part} for part in parts]
+
+
+def call(name, arguments, index=0):
+    if not isinstance(arguments, str):
+        arguments = json.dumps(arguments)
+    return {"tool_calls": [{"index": index, "id": f"c{index}", "type": "function",
+                            "function": {"name": name, "arguments": arguments}}]}
+
+
+class FakeGroq(BaseHTTPRequestHandler):
+    replies = []
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        size = int(self.headers["Content-Length"])
+        FakeGroq.requests.append(json.loads(self.rfile.read(size)))
+        reply = FakeGroq.replies.pop(0)
+        if isinstance(reply, tuple):
+            body = json.dumps({"error": reply[1]}).encode()
+            self.send_response(reply[0])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for delta in reply:
+            chunk = {"id": "x", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+class AssistantTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGroq)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.client = groq.Groq(
+            api_key="test", max_retries=0, timeout=5,
+            base_url=f"http://127.0.0.1:{cls.server.server_port}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        self.events = []
+        voice.client = self.client
+        voice.set_ui_callback(lambda event, value="": self.events.append((event, value)))
+        voice.history.clear()
+        voice.pending_actions.clear()
+        voice.shutdown_event.clear()
+        voice.interrupt_event.clear()
+        voice.microphone_enabled.set()
+        voice.clear_queue(voice.typed_command_queue)
+        voice.clear_queue(voice.audio_queue)
+        voice.active = True
+        voice.audio_available = False
+        FakeGroq.replies = []
+        FakeGroq.requests = []
+        self.popen = patch.object(control.subprocess, "Popen").start()
+        self.run_ = patch.object(control.subprocess, "run").start()
+        self.run_.return_value = MagicMock(returncode=0)
+        patch.object(control.os, "startfile", create=True).start()
+        patch.object(control, "find_chrome", return_value="chrome.exe").start()
+        self.addCleanup(patch.stopall)
+
+    def said(self, who="assistant"):
+        return [value for event, value in self.events if event == who]
+
+    def closed(self):
+        """Apps ARVIS tried to close (other libraries use subprocess too)."""
+        commands = [c.args[0] for c in self.run_.call_args_list if c.args]
+        return [c[-1] for c in commands if c[0] == "taskkill"]
+
+    def test_command_result_is_not_sent_as_the_user(self):
+        voice.handle_input("open chrome")
+        self.assertEqual(self.said("user"), ["open chrome"])
+        self.assertEqual(self.said(), ["Opened chrome."])
+        self.assertEqual(FakeGroq.requests, [])
+        self.assertEqual([m["role"] for m in voice.history], ["user", "assistant"])
+
+    def test_typed_message_is_not_echoed_twice(self):
+        FakeGroq.replies = [words("Hi.")]
+        voice.handle_input("hello", typed=True)
+        self.assertEqual(self.said("user"), [])
+        self.assertEqual(self.said(), ["Hi."])
+
+    def test_model_uses_tools_then_answers(self):
+        FakeGroq.replies = [
+            [call("open_website", {"site": "youtube"}), call("web_search", {"query": "cats"}, 1)],
+            words("Both ", "are open."),
+        ]
+        voice.handle_input("pull up youtube and look for cats")
+        self.assertEqual(self.popen.call_count, 2)
+        self.assertEqual(self.said(), ["Both are open."])
+        roles = [m["role"] for m in FakeGroq.requests[1]["messages"]]
+        self.assertEqual(roles, ["system", "user", "assistant", "tool", "tool"])
+        self.assertEqual(FakeGroq.requests[0]["reasoning_effort"], "low")
+
+    def test_tool_call_split_across_chunks(self):
+        FakeGroq.replies = [[
+            call("web_search", '{"que'),
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'ry": "dogs"}'}}]},
+        ], words("Done.")]
+        voice.handle_input("find me some dogs online")
+        self.assertIn("q=dogs", self.popen.call_args.args[0][-1])
+
+    def test_model_close_waits_for_yes(self):
+        FakeGroq.replies = [[call("close_application", {"name": "chrome"})]]
+        voice.handle_input("get rid of my browser")
+        self.assertEqual(self.closed(), [])
+        self.assertIn("Say yes", self.said()[-1])
+        voice.handle_input("Yes.")
+        self.assertEqual(self.closed(), ["chrome.exe"])
+
+    def test_anything_but_yes_cancels(self):
+        for answer in ("No, don't.", "what time is it"):
+            FakeGroq.replies = [words("Sure.")] * 2
+            voice.handle_input("close chrome")
+            voice.handle_input(answer)
+            voice.handle_input("yes")
+            FakeGroq.replies = []
+        self.assertEqual(self.closed(), [])
+
+    def test_confirmation_expires(self):
+        FakeGroq.replies = [words("Yes what?")]
+        voice.handle_input("close chrome")
+        voice.pending_until = time.monotonic() - 1
+        voice.handle_input("yes")
+        self.assertEqual(self.closed(), [])
+
+    def test_endless_tool_calls_stop(self):
+        FakeGroq.replies = [[call("open_website", {"site": "youtube"})]] * 10
+        voice.handle_input("do something odd")
+        self.assertEqual(len(FakeGroq.requests), voice.MAX_TOOL_ROUNDS)
+        self.assertTrue(self.said()[-1])
+
+    def test_errors_are_explained(self):
+        for status, text in ((401, "API key"), (429, "usage limit"), (500, "went wrong")):
+            FakeGroq.replies = [(status, {"message": "no"})]
+            voice.handle_input("hello there")
+            self.assertIn(text, self.said()[-1])
+
+    def test_bad_tool_call_is_retried_once(self):
+        error = (400, {"message": "bad", "code": "tool_use_failed"})
+        FakeGroq.replies = [error, words("Fine now.")]
+        voice.handle_input("hello there")
+        self.assertEqual(self.said()[-1], "Fine now.")
+        FakeGroq.replies = [error, error, words("never")]
+        voice.handle_input("hello there")
+        self.assertIn("went wrong", self.said()[-1])
+
+    def test_blank_and_malformed_replies(self):
+        FakeGroq.replies = [[]]
+        voice.handle_input("hello there")
+        self.assertIn("blank", self.said()[-1])
+        FakeGroq.replies = [[call("web_search", "{oops")], words("Sorry.")]
+        voice.handle_input("hello there")
+        self.assertEqual(self.said()[-1], "Sorry.")
+
+    def test_sleep_needs_the_whole_phrase(self):
+        FakeGroq.replies = [words("Then rest.")]
+        voice.handle_input("I want to go to sleep early")
+        self.assertTrue(voice.active)
+        voice.handle_input("Goodbye, Jarvis.")
+        self.assertFalse(voice.active)
+        voice.audio_available = True
+        voice.emit_idle_state()
+        self.assertEqual(self.events[-1], ("state", "DEAFENED"))
+
+    def test_history_is_trimmed_at_a_user_message(self):
+        FakeGroq.replies = [r for _ in range(15) for r in
+                            ([call("open_website", {"site": "youtube"})], words("Ok."))]
+        for number in range(15):
+            voice.handle_input(f"thing {number}")
+        self.assertEqual(voice.history[0], {"role": "user", "content": "thing 5"})
+
+    def test_wake_word(self):
+        for text, command in (
+            ("Hey, Jarvis, open Chrome.", "open Chrome"), ("Hey Jarvis.", ""),
+            ("Hey Jervis open chrome", "open chrome"),
+            ("so anyway hey jarvis what's up?", "what's up"),
+        ):
+            self.assertTrue(voice.is_wake_word(text))
+            self.assertEqual(voice.remove_wake_word(text), command)
+        self.assertFalse(voice.is_wake_word("they jarred it"))
+
+    def test_mic_state_is_real(self):
+        voice.audio_available = True
+        voice.set_microphone_enabled(False)
+        self.assertEqual(self.events[-1], ("state", "MIC OFF"))
+        voice.set_microphone_enabled(True)
+        self.assertEqual(self.events[-1], ("state", "LISTENING"))
+
+    def test_typing_interrupts_listening(self):
+        voice.submit_text("hi")
+        for _ in range(500):
+            voice.audio_queue.put(bytes(320))
+        self.assertIsNone(voice.get_utterance())
+
+    def test_silence_is_not_sent_for_transcription(self):
+        for _ in range(95):
+            voice.audio_queue.put(bytes(320))
+        self.assertIsNone(voice.get_utterance())
+
+    def test_missing_key_message(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": ""}):
+            with self.assertRaisesRegex(voice.SetupError, "GROQ_API_KEY"):
+                voice.create_client()
+
+
+class PlaybackTests(AssistantTests):
+    """The same conversations, plus timing, with the real audio callback."""
+
+    def setUp(self):
+        super().setUp()
+        voice.audio_available = True
+        self.seconds = 0.05
+        self.played = 0
+        self.speed = 20
+
+        async def fake_voice(text):
+            return b"mp3"
+
+        patch.object(voice, "generate_voice", fake_voice).start()
+        patch.object(voice, "decode_tts_audio", lambda data: np.full(
+            int(voice.RATE * self.seconds), 1000, dtype=np.int16)).start()
+        self.stop = threading.Event()
+        self.callback = voice.create_audio_callback()
+        self.speaker = threading.Thread(target=self.play, daemon=True)
+        self.speaker.start()
+        self.addCleanup(self.speaker.join)
+        self.addCleanup(self.stop.set)
+
+    def play(self):
+        while not self.stop.is_set():
+            for _ in range(self.speed):
+                output, _ = self.callback(bytes(320), 160, None, 0)
+                self.played += any(output)
+            time.sleep(0.01)
+
+    def test_long_reply_plays_to_the_end(self):
+        self.seconds = 40
+        voice.say("One. Two.")
+        self.assertGreaterEqual(self.played, 7990)
+
+    def test_stop_button_and_next_reply(self):
+        self.seconds = 40
+        threading.Timer(0.3, voice.stop_speaking).start()
+        started = time.monotonic()
+        voice.say("One. Two.")
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertEqual(self.events[-1], ("state", "LISTENING"))
+        self.seconds, self.played = 0.5, 0
+        voice.say("Three.")
+        self.assertEqual(self.played, 50)
+
+    def test_text_is_shown_before_playback_ends(self):
+        FakeGroq.replies = [words("One. ", "Two.")]
+        voice.handle_input("hello there")
+        self.assertLess(self.events.index(("assistant", "One. Two.")),
+                        len(self.events) - 1)
+
+    def test_dead_speaker_does_not_hang(self):
+        self.stop.set()
+        self.speaker.join()
+        started = time.monotonic()
+        voice.say("Hello.")
+        self.assertLess(time.monotonic() - started, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()

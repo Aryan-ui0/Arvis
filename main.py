@@ -33,6 +33,8 @@ def run_voice_engine(bridge):
             lambda event, value="": bridge.event_received.emit(event, str(value))
         )
         arvis_voice.start_arvis()
+    except arvis_voice.SetupError as error:
+        bridge.engine_failed.emit(str(error))
     except Exception:
         bridge.engine_failed.emit(traceback.format_exc())
 
@@ -63,12 +65,13 @@ def main():
                 "SPEAKING": "ARVIS CORE  /  SPEAKING",
                 "STANDBY": "ARVIS CORE  /  STANDBY",
                 "DEAFENED": "ARVIS CORE  /  WAKE WORD ACTIVE",
+                "TEXT ONLY": "ARVIS CORE  /  TEXT ONLY",
                 "MIC OFF": "ARVIS CORE  /  MICROPHONE OFF",
             }
             window.footer_status.setText(statuses.get(value, "ARVIS CORE"))
         elif event == "user":
             window.add_message("YOU", value, True)
-        elif event == "assistant":
+        elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
 
     bridge.event_received.connect(handle_engine_event)

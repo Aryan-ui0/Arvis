@@ -130,6 +130,7 @@ class ChatBubble(QFrame):
         body = QLabel(message)
         body.setObjectName("bubbleText")
         body.setWordWrap(True)
+        body.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(title)
         layout.addWidget(body)
 
@@ -174,7 +175,7 @@ class MainWindow(QMainWindow):
         self.clock.setObjectName("clock")
         header.addWidget(self.clock)
         header.addSpacing(18)
-        self.connection = QLabel("●  LOCAL SYSTEM")
+        self.connection = QLabel("●  CLOUD AI (GROQ)")
         self.connection.setObjectName("connection")
         header.addWidget(self.connection)
         main.addLayout(header)
@@ -202,7 +203,7 @@ class MainWindow(QMainWindow):
             card.setMinimumHeight(86)
             left.addWidget(card)
         left.addStretch()
-        left_note = QLabel("SECURE SESSION\nAll sensitive actions require confirmation.")
+        left_note = QLabel("SAFETY\nARVIS asks before closing apps.")
         left_note.setObjectName("smallNote")
         left.addWidget(left_note)
         left_wrap = QFrame()
@@ -229,7 +230,7 @@ class MainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         controls.setSpacing(10)
-        self.mic_button = QPushButton("◉  ACTIVATE MIC")
+        self.mic_button = QPushButton("◉  DEACTIVATE MIC")
         self.mic_button.setObjectName("primaryButton")
         self.mic_button.clicked.connect(self.toggle_microphone)
         self.stop_button = QPushButton("■  STOP")
@@ -297,7 +298,7 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.footer_status)
         main.addLayout(footer)
 
-        self.add_message("ARVIS", "Interface online. Voice engine connection is the next step.")
+        self.add_message("ARVIS", "Say \"Hey Jarvis\" or type a message below.")
 
     def _apply_style(self):
         self.setStyleSheet(f"""
@@ -377,25 +378,22 @@ class MainWindow(QMainWindow):
             "STANDBY": 'Say "Hey Jarvis" to activate me',
             "DEAFENED": 'Only listening for "Hey Jarvis"',
             "MIC OFF": "Microphone is disabled.",
+            "TEXT ONLY": "No microphone or speaker. Type to me instead.",
             "LISTENING": "I'm listening. Keep talking naturally.",
             "THINKING": "Processing your request...",
             "SPEAKING": "ARVIS is responding...",
         }.get(self.state, ""))
-        self.orb.set_active(self.state not in ("STANDBY", "MIC OFF"))
+        self.orb.set_active(self.state not in ("STANDBY", "MIC OFF", "TEXT ONLY"))
         self.stop_button.setEnabled(self.state in ("THINKING", "SPEAKING"))
-        self.mic_button.setText("◉  DEACTIVATE MIC" if self.microphone_enabled else "◉  ACTIVATE MIC")
 
     def toggle_microphone(self):
         self.microphone_enabled = not self.microphone_enabled
+        self.mic_button.setText("◉  DEACTIVATE MIC" if self.microphone_enabled else "◉  ACTIVATE MIC")
+        # The voice engine replies with its real state.
         self.microphone_requested.emit(self.microphone_enabled)
-        if not self.microphone_enabled:
-            self.set_state("MIC OFF")
-        else:
-            self.set_state("DEAFENED", 'Say "Hey Jarvis" to activate me')
 
     def stop_assistant(self):
         self.stop_requested.emit()
-        self.set_state("DEAFENED")
 
     def add_message(self, speaker, message, is_user=False):
         bubble = ChatBubble(speaker, message, is_user)
