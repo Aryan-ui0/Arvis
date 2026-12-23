@@ -51,8 +51,9 @@ class FakeGroq(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        size = int(self.headers["Content-Length"])
-        FakeGroq.requests.append(json.loads(self.rfile.read(size)))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if "json" in self.headers["Content-Type"]:
+            FakeGroq.requests.append(json.loads(body))
         reply = FakeGroq.replies.pop(0)
         if isinstance(reply, tuple):
             body = json.dumps({"error": reply[1]}).encode()
@@ -117,6 +118,8 @@ class AssistantTests(unittest.TestCase):
         patch.object(voice, "MEMORY", self.memory).start()
         patch.dict(voice.SETTINGS, load_settings("missing.json")).start()
         patch.object(voice, "wake_detector", None).start()
+        patch.object(voice, "speech_recognizer", None).start()
+        patch.object(voice, "speech_limit_told", 0.0).start()
         voice.reset_wake_word()
         self.addCleanup(patch.stopall)
 
@@ -363,16 +366,18 @@ class AssistantTests(unittest.TestCase):
 
     # Wake word
 
-    def wake(self, transcript, heard=True, score=0.5):
+    def wake(self, transcript, heard=True, score=0.5, after=""):
         voice.active = False
         voice.audio_available = True
         voice.wake_detector = MagicMock()
         voice.wake_detector.heard.return_value = heard
         voice.wake_detector.score = score
+        voice.wake_detector.samples_after = 160
         for _ in range(50):
             voice.wake_queue.put(bytes(320))
-        with patch.object(voice, "transcribe_audio", return_value=transcript) as sent, \
-                patch.object(voice, "say") as say, patch.object(voice, "get_utterance"):
+        with patch.object(voice, "transcribe_audio", side_effect=[transcript, after]) as sent, \
+                patch.object(voice, "say") as say, \
+                patch.object(voice, "get_utterance", return_value=np.zeros(9000, np.int16)):
             voice.run_once()
         return sent, say
 
@@ -393,20 +398,57 @@ class AssistantTests(unittest.TestCase):
 
     def test_false_alarm_goes_back_to_waiting(self):
         for text in ("Hey Travis, how are you?", ""):
-            _, say = self.wake(text)
+            _, say = self.wake(text, score=0.25)
             say.assert_not_called()
             self.assertFalse(voice.active)
             self.assertEqual(self.events[-1], ("state", "DEAFENED"))
 
-    def test_misspelled_name_is_accepted_when_the_laptop_is_sure(self):
-        for text, reply in (("Hey, Charles, open Chrome.", "Opened chrome."),
-                            ("Hey Javus.", "What do you need"), ("", "What do you need")):
-            _, say = self.wake(text, score=0.95)
+    def test_misheard_name_is_accepted_when_the_laptop_is_sure(self):
+        for text, after, reply in (("Page R this open Chrome.", "Open Chrome.", "Opened chrome."),
+                                   ("Page R this. What's up?", "", "What do you need")):
+            sent, say = self.wake(text, score=0.95, after=after)
             self.assertTrue(voice.active, text)
             self.assertIn(reply, say.call_args.args[0])
-        for text in ("Hey Travis, how are you?", "the weather is nice"):
-            self.wake(text, score=0.95)
+            # 50 frames of 160 samples, the last 160 of them after the name.
+            self.assertEqual(len(sent.call_args.args[0]), 9000 - 7840)
+        for text in ("Hey novice.", ""):
+            sent, say = self.wake(text, score=0.4)
+            self.assertIn("What do you need", say.call_args.args[0])
+            self.assertEqual(sent.call_count, 1)
+        for text, score in (("Hey Travis, how are you?", 0.95), ("Hey Travis.", 0.95),
+                            ("pass me the salt please", 0.5), ("Hey novice.", 0.25)):
+            self.wake(text, score=score)
             self.assertFalse(voice.active, text)
+
+    # Speech recognition
+
+    def test_speech_stays_on_the_laptop(self):
+        voice.speech_recognizer = MagicMock()
+        voice.speech_recognizer.transcribe.return_value = "hello"
+        with patch.object(voice, "transcribe_with_groq") as cloud:
+            self.assertEqual(voice.transcribe_audio(np.ones(1600, np.int16)), "hello")
+            self.assertEqual(voice.transcribe_audio(None), "")
+        cloud.assert_not_called()
+
+    def test_groq_speech_limit_is_explained_once(self):
+        FakeGroq.replies = [(429, {"message": "limit"})] * 3
+        for _ in range(3):
+            self.assertEqual(voice.transcribe_audio(np.ones(1600, np.int16)), "")
+        self.assertEqual(len(self.said("notice")), 1)
+        self.assertIn("still type", self.said("notice")[0])
+
+    def test_speech_model_setup(self):
+        with patch.object(voice.speech, "is_downloaded", return_value=False), \
+                patch.object(voice.speech, "download") as download, \
+                patch.object(voice.speech, "SpeechRecognizer") as model:
+            voice.load_speech()
+            self.assertIs(voice.speech_recognizer, model.return_value)
+            self.assertIn("ready", self.said("notice")[-1])
+            voice.speech_recognizer = None
+            download.side_effect = OSError("offline")
+            voice.load_speech()
+        self.assertIsNone(voice.speech_recognizer)
+        self.assertIn("goes to Groq", self.said("notice")[-1])
 
     def test_silent_microphone_is_reported(self):
         voice.mic_report.update(since=time.monotonic() - 60, loudest=0, score=0.0)

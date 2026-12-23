@@ -35,14 +35,17 @@ Copy `arvis_settings.example.json` to `arvis_settings.json`, edit it and restart
 
 ## Privacy
 
-Speech recognition and the AI model run on Groq, and the voice comes from
-Microsoft.
+The AI model runs on Groq, and the voice comes from Microsoft.
 
-- **Before "Hey Jarvis":** the wake phrase is recognised on your laptop. Sound
-  is sent to Groq only after it is heard, starting about two seconds before.
-- **After "Hey Jarvis":** everything the microphone picks up is sent to Groq
-  until you say "go to sleep". Set `auto_sleep_minutes` in
-  `arvis_settings.json` to do this automatically.
+- **Your voice stays on the laptop.** "Hey Jarvis" and everything after it are
+  recognised here. Only the text of what you said is sent to Groq. The first
+  start downloads a 480 MB speech model; until it is ready, or if it can't be
+  set up, your voice goes to Groq once "Hey Jarvis" is heard.
+- **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
+  you say "go to sleep". Set `auto_sleep_minutes` in `arvis_settings.json` to
+  do this automatically.
+- **Slow or old laptop?** The speech model uses about 1 GB of memory. Set
+  `"speech": "cloud"` to use Groq instead, which has a daily limit.
 - **"What's this error?"** sends one picture of your main screen to Groq. It is
   not saved on the laptop. Close anything private first.
 - **Saved facts** are kept in `arvis_data/memory.json` and sent to Groq with
@@ -61,10 +64,14 @@ like a password or key, but it can't recognise every one.
 [openWakeWord](https://github.com/dscripka/openWakeWord) by David Scripka,
 licensed CC BY-NC-SA 4.0 (non-commercial use). It is downloaded on first start.
 
+Speech recognition uses NVIDIA's
+[Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2),
+licensed CC BY 4.0, converted by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
+
 ## If "Hey Jarvis" doesn't work
 
 While waiting, the terminal prints a line every 15 seconds such as
-`[MIC] Loudest sound 12.0%, best match 0.24 (wakes at 0.3)`.
+`[MIC] Loudest sound 12.0%, best match 0.14 (wakes at 0.2)`.
 
 - **Almost silent:** choose the right microphone in Windows sound settings and
   allow desktop apps to use it under Privacy & security > Microphone.

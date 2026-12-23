@@ -64,7 +64,7 @@ def get_model(name, folder=MODEL_FOLDER):
 
 class WakeWordDetector:
 
-    def __init__(self, threshold=0.3, folder=MODEL_FOLDER):
+    def __init__(self, threshold=0.2, folder=MODEL_FOLDER):
 
         import onnxruntime
 
@@ -80,6 +80,8 @@ class WakeWordDetector:
         )
         self.threshold = threshold
         self.score = 0.0  # how sure the last heard() was, from 0 to 1
+        # How many samples came after the wake word in the last heard().
+        self.samples_after = 0
 
         # The state after two seconds of silence, reused by every reset().
         self._clear()
@@ -122,9 +124,13 @@ class WakeWordDetector:
 
         self.pending = np.concatenate((self.pending, samples))
         self.score = 0.0
+        self.samples_after = 0
 
         while len(self.pending) >= CHUNK:
             chunk, self.pending = self.pending[:CHUNK], self.pending[CHUNK:]
-            self.score = max(self.score, self._score(chunk))
+            score = self._score(chunk)
+            if score >= self.threshold > self.score:
+                self.samples_after = len(self.pending)
+            self.score = max(self.score, score)
 
         return self.score >= self.threshold

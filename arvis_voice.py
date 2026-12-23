@@ -28,6 +28,7 @@ from computer_control import (
     execute_action, handle_command
 )
 from wakeword import WakeWordDetector
+import speech
 
 
 # ==================================================
@@ -925,6 +926,66 @@ def get_utterance(source=audio_queue, lead=()):
     return np.frombuffer(b"".join(frames), dtype=np.int16)
 
 
+# Turns speech into text on this laptop. None until it is loaded.
+speech_recognizer = None
+speech_loaded = threading.Event()
+speech_limit_told = 0.0
+
+
+def load_speech():
+    """Runs in the background, because the first start has a big download."""
+
+    global speech_recognizer
+
+    try:
+
+        if not speech.is_downloaded():
+
+            emit_ui_event(
+                "notice",
+                "I'm downloading my speech model, about 480 MB. This happens "
+                "once. Until it's ready I'll use Groq to understand your voice. "
+                "You can keep typing."
+            )
+            speech.download()
+            speech_recognizer = speech.SpeechRecognizer()
+            emit_ui_event(
+                "notice", "My speech model is ready. Your voice now stays on this laptop."
+            )
+
+        else:
+
+            speech_recognizer = speech.SpeechRecognizer()
+
+        print("[SPEECH] Speech recognition is running on this laptop.")
+
+    except Exception as error:
+
+        print("\nSPEECH MODEL ERROR:", repr(error))
+        emit_ui_event(
+            "notice",
+            "I couldn't set up speech recognition on this laptop, so your voice "
+            "goes to Groq for now. I'll try again the next time I start."
+        )
+
+    finally:
+
+        speech_loaded.set()
+
+
+def start_loading_speech():
+
+    if SETTINGS["speech"] == "cloud":
+        return
+
+    speech_loaded.clear()
+    threading.Thread(target=load_speech, daemon=True).start()
+
+    # Loading takes a few seconds. Only a download is worth not waiting for.
+    if speech.is_downloaded():
+        speech_loaded.wait(30)
+
+
 def transcribe_audio(samples):
 
     if samples is None or len(samples) == 0:
@@ -932,35 +993,60 @@ def transcribe_audio(samples):
 
     try:
 
-        wav_buffer = io.BytesIO()
-
-        with wave.open(wav_buffer, "wb") as wav:
-
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(RATE)
-            wav.writeframes(samples.tobytes())
-
-        transcription = client.audio.transcriptions.create(
-            file=("speech.wav", wav_buffer.getvalue()),
-            model="whisper-large-v3",
-            language="en",
-            response_format="verbose_json",
-            temperature=0
-        )
-
-        text = transcription.text.strip()
-
-        if text:
-            print(f"\nYOU (English): {text}")
-
-        return text
+        if speech_recognizer:
+            text = speech_recognizer.transcribe(samples)
+        else:
+            text = transcribe_with_groq(samples)
 
     except Exception as error:
 
-        print("\nWHISPER ERROR:", error)
-
+        print("\nSPEECH ERROR:", error)
+        if isinstance(error, groq.RateLimitError):
+            tell_speech_limit()
         return ""
+
+    if text:
+        print(f"\nYOU (English): {text}")
+
+    return text
+
+
+def tell_speech_limit():
+
+    global speech_limit_told
+
+    # Every sound would repeat this, so say it at most every ten minutes.
+    if speech_limit_told and time.monotonic() - speech_limit_told < 600:
+        return
+
+    speech_limit_told = time.monotonic()
+    emit_ui_event(
+        "notice",
+        "Groq's free limit for understanding speech is used up for now. "
+        "You can still type to me."
+    )
+
+
+def transcribe_with_groq(samples):
+
+    wav_buffer = io.BytesIO()
+
+    with wave.open(wav_buffer, "wb") as wav:
+
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(RATE)
+        wav.writeframes(samples.tobytes())
+
+    transcription = client.audio.transcriptions.create(
+        file=("speech.wav", wav_buffer.getvalue()),
+        model="whisper-large-v3",
+        language="en",
+        response_format="verbose_json",
+        temperature=0
+    )
+
+    return transcription.text.strip()
 
 
 def listen():
@@ -988,8 +1074,9 @@ WAKE_CONFIRMED = re.compile(
 )
 
 
-WAKE_SURE = 0.8
-WAKE_MISSPELLED = re.compile(r"\bhey\W+(?!travis\b)\w+\b", re.IGNORECASE)
+WAKE_SURE = 0.7
+WAKE_LIKELY = 0.3
+SIMILAR_NAME = re.compile(r"\btravis\b", re.IGNORECASE)
 
 # Shown in the console, to help find out why ARVIS isn't waking up.
 MIC_REPORT_SECONDS = 15
@@ -1059,27 +1146,45 @@ def wait_for_wake_word():
     if not heard:
         return None
 
-    print(f"\n[WAKE WORD] Heard on this laptop (match {score:.2f}).")
+    print("\n[WAKE WORD] Heard something like Hey Jarvis...")
     emit_ui_event("state", "LISTENING")
 
-    text = transcribe_audio(get_utterance(wake_queue, wake_lead))
+    lead = np.frombuffer(b"".join(wake_lead), dtype=np.int16)
+    phrase_end = max(0, len(lead) - wake_detector.samples_after)
+
+    audio = get_utterance(wake_queue, wake_lead)
+    if audio is None:
+        audio = lead
+
+    # The match keeps rising for a moment after it is first noticed.
+    wake_detector.heard(audio[len(lead):len(lead) + RATE * 6 // 10])
+    score = max(score, wake_detector.score)
+
+    text = transcribe_audio(audio)
+    match = WAKE_CONFIRMED.search(text)
+    command = None
+
+    if match:
+        command = text[match.end():]
+    elif SIMILAR_NAME.search(text):
+        pass
+    elif score >= WAKE_LIKELY and len(text.split()) <= 3:
+        # Little else was said, so this was a misheard "Hey Jarvis".
+        command = ""
+    elif score >= WAKE_SURE:
+        # The name was misheard, but the laptop knows where it ended.
+        command = transcribe_audio(audio[phrase_end:])
+
     reset_wake_word()
 
-    match = WAKE_CONFIRMED.search(text)
+    print(f"[WAKE WORD] {'Accepted' if command is not None else 'Ignored'} "
+          f"(best match {score:.2f}, sounded like {text!r}).")
 
-    # When the laptop is sure, an odd spelling or a failed transcription
-    # should not stop ARVIS from answering.
-    if not match and score >= WAKE_SURE:
-        match = WAKE_MISSPELLED.search(text) if text else re.match("", text)
-
-    if not match:
-        print(f"[WAKE WORD] Ignored, it sounded like: {text!r}")
-
-    if not match or not microphone_enabled.is_set():
+    if command is None or not microphone_enabled.is_set():
         emit_idle_state()
         return None
 
-    return text[match.end():].strip(" ,.!?")
+    return command.strip(" ,.!?")
 
 
 def is_wake_word(text):
@@ -1321,12 +1426,14 @@ def start_arvis():
     print("=" * 50)
 
     print("Brain       : Groq (cloud)")
-    print("Recognition : Whisper on Groq (cloud, English only)")
+    print("Recognition :", "Whisper on Groq (cloud)" if SETTINGS["speech"] == "cloud"
+          else "Parakeet (on this laptop)")
     print("Voice       : Microsoft Edge TTS (cloud)")
     print("Wake Word   : Hey Jarvis", end=" ")
     print("(cloud)" if SETTINGS["wake_word"] == "cloud" else "(on this laptop)")
 
     load_wake_word()
+    start_loading_speech()
 
     print("\nInitializing audio engine...")
 

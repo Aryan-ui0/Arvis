@@ -2,10 +2,12 @@
 
 Run from the project folder:  python -m unittest discover tests
 """
+import hashlib
 import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -267,6 +269,32 @@ class ExtrasTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wakeword.get_model("embedding_model.onnx", self.home)
         self.assertEqual(os.listdir(self.home), [])
+
+    def test_speech_model_download(self):
+        import speech
+        folder = os.path.join(self.home, "models", "parakeet")
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:bz2") as tar:
+            for name in [f"model/{n}" for n in speech.FILES] + ["../../escape.txt"]:
+                info = tarfile.TarInfo(name)
+                info.size = 2
+                tar.addfile(info, io.BytesIO(b"ok"))
+        data = packed.getvalue()
+
+        def get(*args, **kwargs):
+            reply = io.BytesIO(data)
+            reply.headers = {"Content-Length": str(len(data))}
+            return reply
+
+        with patch.object(speech.urllib.request, "urlopen", get):
+            with self.assertRaises(ValueError):  # wrong checksum
+                speech.download(folder, report=lambda text: None)
+            self.assertEqual(os.listdir(os.path.dirname(folder)), [])
+            with patch.object(speech, "CHECKSUM", hashlib.sha256(data).hexdigest()):
+                speech.download(folder, report=lambda text: None)
+        self.assertTrue(speech.is_downloaded(folder))
+        self.assertEqual(sorted(os.listdir(folder)), sorted(speech.FILES))
+        self.assertEqual(os.listdir(os.path.dirname(folder)), ["parakeet"])
 
     # Clipboard
 
