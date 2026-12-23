@@ -117,6 +117,41 @@ def submit_text(text):
         typed_command_queue.put(text.strip())
 
 
+# Small jobs from the window that have to run between requests.
+window_requests = queue.Queue()
+
+# How loud the microphone and ARVIS's voice are right now, from 0 to 1.
+sound_levels = {"microphone": 0.0, "voice": 0.0}
+
+
+def get_sound_levels():
+    if not microphone_enabled.is_set():
+        return 0.0, sound_levels["voice"]
+    return sound_levels["microphone"], sound_levels["voice"]
+
+
+def toggle_awake():
+    """The orb was clicked: wake up, or go back to waiting."""
+
+    def toggle():
+        global active, last_activity
+        clear_queue(audio_queue)
+        reset_wake_word()
+        active = not active
+        last_activity = time.monotonic()
+        emit_idle_state()
+
+    window_requests.put(toggle)
+
+
+def preview_voice():
+
+    def preview():
+        say("Hi, this is how I sound now.")
+
+    window_requests.put(preview)
+
+
 def set_microphone_enabled(enabled):
     if enabled:
         microphone_enabled.set()
@@ -284,6 +319,9 @@ def create_audio_callback():
 
             if near.size != far.size:
                 near = np.resize(near, far.size)
+
+            sound_levels["microphone"] = float(np.abs(near.astype(np.int32)).max()) / 32768
+            sound_levels["voice"] = float(np.abs(far.astype(np.int32)).max()) / 32768
 
             clean = audio_processor.process(near, far)
             clean = np.asarray(clean, dtype=np.int16)
@@ -913,7 +951,8 @@ def get_utterance(source=audio_queue, lead=()):
     while len(frames) < MAX_UTTERANCE_SECONDS * 100:
 
         # Typed messages should not have to wait for the microphone.
-        if shutdown_event.is_set() or not typed_command_queue.empty():
+        if (shutdown_event.is_set() or not typed_command_queue.empty()
+                or not window_requests.empty()):
             return None
 
         try:
@@ -1155,6 +1194,8 @@ def wait_for_wake_word():
     if wake_detector is None:
         return check_wake_phrases(frames)
 
+    # Can be changed in the settings window at any time.
+    wake_detector.threshold = SETTINGS["wake_threshold"]
     wake_lead.extend(frames)
 
     samples = np.frombuffer(b"".join(frames), dtype=np.int16)
@@ -1364,6 +1405,11 @@ def run_once():
     global active, last_activity
 
     announce_reminders()
+
+    try:
+        window_requests.get_nowait()()
+    except queue.Empty:
+        pass
 
     limit = SETTINGS["auto_sleep_minutes"] * 60
     if active and limit > 0 and time.monotonic() - last_activity > limit:

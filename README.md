@@ -29,6 +29,16 @@ The full list is in `computer_control.py`; nothing else can run.
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
 
+## The window
+
+- **The orb** moves with your voice and ARVIS's. Click it to wake ARVIS, to send
+  it back to sleep, or to stop it talking.
+- **Screenshots** shows the latest ones. Click one to open it, or **Open
+  folder** for all of them.
+- **Reminders** and **Memory** list what is saved. The cross removes one.
+- **Settings** changes the voice, talking speed, how easily it wakes, and when
+  it goes back to sleep.
+
 ## Your own voice
 
 Set `voice` and `voice_speed` in `arvis_settings.json`. A speed of 0 is normal

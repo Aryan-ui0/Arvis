@@ -362,13 +362,23 @@ def screenshots_folder():
     return os.path.join(pictures_folder(), "ARVIS Screenshots")
 
 
+# The window moves itself out of the way through these. Set by the desktop app.
+before_look = None
+after_look = None
+
+
 def take_screenshot():
     from PIL import ImageGrab
 
     try:
+        if before_look:
+            before_look()
         image = ImageGrab.grab(all_screens=True)
     except OSError:
         return ActionResult(False, "Windows wouldn't let me capture the screen.")
+    finally:
+        if after_look:
+            after_look()
 
     folder = screenshots_folder()
     os.makedirs(folder, exist_ok=True)
@@ -376,10 +386,6 @@ def take_screenshot():
     image.save(os.path.join(folder, name))
     return ActionResult(True, "Screenshot saved in your ARVIS Screenshots folder.")
 
-
-# The window moves itself out of the way through these. Set by the desktop app.
-before_look = None
-after_look = None
 
 # Groq limits the size of a request, so the picture is kept well below that.
 MAX_IMAGE_SIDE = 1920

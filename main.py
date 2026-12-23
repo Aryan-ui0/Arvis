@@ -58,6 +58,9 @@ def main():
     window.user_message.connect(arvis_voice.submit_text)
     window.microphone_requested.connect(arvis_voice.set_microphone_enabled)
     window.stop_requested.connect(arvis_voice.stop_speaking)
+    window.wake_requested.connect(arvis_voice.toggle_awake)
+    window.preview_requested.connect(arvis_voice.preview_voice)
+    window.orb.level_source = arvis_voice.get_sound_levels
 
     def handle_engine_event(event, value):
         if event == "state":
@@ -73,7 +76,7 @@ def main():
             }
             window.footer_status.setText(statuses.get(value, "ARVIS CORE"))
         elif event == "user":
-            window.add_message("YOU", value, True)
+            window.add_message("You", value, True)
         elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
         elif event == "attention":

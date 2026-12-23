@@ -84,3 +84,24 @@ def load_settings(path=SETTINGS_FILE):
         for name, mode in settings["modes"].items() if isinstance(mode, dict)
     }
     return settings
+
+
+def save_settings(changes, path=SETTINGS_FILE):
+    """Update some settings in the user's file, leaving the rest as it is."""
+
+    try:
+        with open(path, encoding="utf-8-sig") as file:
+            personal = json.load(file)
+    except FileNotFoundError:
+        personal = {}
+    except ValueError:
+        # Saving now would wipe what the user wrote by hand.
+        raise ValueError("arvis_settings.json has a typing mistake in it. Fix that first.")
+
+    if not isinstance(personal, dict):
+        raise ValueError("arvis_settings.json should start with { and end with }.")
+
+    personal.update(changes)
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        json.dump(personal, file, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)

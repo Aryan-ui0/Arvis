@@ -421,6 +421,23 @@ class AssistantTests(unittest.TestCase):
             self.wake(text, score=score)
             self.assertFalse(voice.active, text)
 
+    # The window
+
+    def test_orb_wakes_arvis_and_sends_it_to_sleep(self):
+        voice.active, voice.audio_available = False, True
+        for expected in (True, False):
+            voice.toggle_awake()
+            voice.run_once()
+            self.assertEqual(voice.active, expected)
+
+    def test_hearing_a_voice_does_not_wake_arvis(self):
+        voice.active, voice.audio_available = False, True
+        with patch.object(voice, "say") as say:
+            voice.preview_voice()
+            voice.run_once()
+        say.assert_called_once()
+        self.assertFalse(voice.active)
+
     # ARVIS's voice
 
     def test_voice_and_speed_come_from_the_settings(self):
