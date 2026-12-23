@@ -37,8 +37,8 @@ QUICK_ACTIONS = (
     ("Read my screen", "what's on my screen"),
     ("Explain copied", "explain what I copied"),
     ("5 min timer", "set a timer for 5 minutes"),
-    ("Open YouTube", "open youtube"),
-    ("Laptop status", "how is my laptop doing"),
+    ("Weather", "what's the weather"),
+    ("Today's news", "what are the top news stories today"),
 )
 
 
@@ -118,7 +118,9 @@ class MainWindow(QMainWindow):
         main.addLayout(content, 1)
 
         footer = QHBoxLayout()
-        keys = QLabel("Ctrl+M  microphone     Esc  stop talking     Ctrl+K  type     \u2191  last message")
+        hotkey = control.SETTINGS["hotkey"].strip()
+        anywhere = f"{hotkey.title()}  open from anywhere     " if hotkey else ""
+        keys = QLabel(anywhere + "Ctrl+M  microphone     Esc  stop talking     Ctrl+K  type     \u2191  last message")
         keys.setObjectName("footer")
         self.footer_status = QLabel("ARVIS CORE  /  CONNECTING...")
         self.footer_status.setObjectName("footer")
@@ -382,6 +384,10 @@ class MainWindow(QMainWindow):
             QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{
                 background: transparent; height: 0;
             }}
+            QCheckBox {{ spacing: 9px; }}
+            QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #2b6b93; border-radius: 4px; background: #081320; }}
+            QCheckBox::indicator:checked {{ background: {CYAN}; border-color: {CYAN}; }}
+            QCheckBox:disabled {{ color: #4c6377; }}
             QSlider::groove:horizontal {{ background: {LINE}; height: 4px; border-radius: 2px; }}
             QSlider::handle:horizontal {{ background: {CYAN}; width: 14px; margin: -5px 0; border-radius: 7px; }}
         """)
@@ -579,6 +585,12 @@ class MainWindow(QMainWindow):
         )
         # The voice engine replies with its real state.
         self.microphone_requested.emit(self.microphone_enabled)
+
+    def bring_to_front(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def stop_assistant(self):
         self.stop_requested.emit()

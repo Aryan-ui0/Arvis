@@ -2,10 +2,11 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
-    QSpinBox, QVBoxLayout
+    QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QSlider, QSpinBox, QVBoxLayout
 )
 
+import desktop
 from arvis_settings import save_settings
 
 VOICES = (
@@ -59,6 +60,18 @@ class SettingsDialog(QDialog):
         self.sleep.setValue(int(settings["auto_sleep_minutes"]))
         form.addRow("Go to sleep after", self.sleep)
 
+        self.city = QLineEdit(settings["city"])
+        self.city.setPlaceholderText("For the weather, e.g. Delhi")
+        form.addRow("Your city", self.city)
+
+        self.tray = QCheckBox("Keep listening when I close the window")
+        self.tray.setChecked(settings["stay_in_tray"])
+        self.startup = QCheckBox("Start with Windows, hidden near the clock")
+        self.startup.setChecked(desktop.starts_with_windows())
+        self.startup.setEnabled(desktop.on_windows)
+        layout.addWidget(self.tray)
+        layout.addWidget(self.startup)
+
         self.message = QLabel("Other settings are in arvis_settings.json.")
         self.message.setObjectName("rowDetail")
         self.message.setWordWrap(True)
@@ -105,6 +118,8 @@ class SettingsDialog(QDialog):
             "voice_speed": self.speed.value(),
             "wake_threshold": round(0.6 - self.ease.value() / 100, 2),
             "auto_sleep_minutes": self.sleep.value(),
+            "city": self.city.text().strip(),
+            "stay_in_tray": self.tray.isChecked(),
         }
 
     def _hear(self):
@@ -120,6 +135,8 @@ class SettingsDialog(QDialog):
         # Only what was changed here, so values typed into the file stay exact.
         values = {k: v for k, v in self.values().items() if v != self.start[k]}
         try:
+            if self.startup.isChecked() != desktop.starts_with_windows():
+                desktop.set_start_with_windows(self.startup.isChecked())
             save_settings(values, **({"path": self.path} if self.path else {}))
         except (OSError, ValueError) as error:
             self.message.setText(f"Couldn't save: {error}")

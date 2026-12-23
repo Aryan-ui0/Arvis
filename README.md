@@ -7,10 +7,15 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 1. Install Python 3.12 or 3.13.
 2. In this folder, run `py -3.13 -m venv .venv`, then `.venv\Scripts\python -m pip install -r requirements.txt`.
 3. Copy `.env.example` to `.env` and put your Groq key in it.
+   A free Gemini key from aistudio.google.com is optional. Gemini fills in when
+   Groq's free limit runs out.
 4. Start it with `.venv\Scripts\python main.py`.
 
 ## What it can do on the laptop
 
+- Answer questions about recent things by searching the web: "who won the
+  match?", "what are the top news stories today?"
+- "What's the weather?" (set your city in Settings) or "weather in Delhi"
 - Open apps, websites and folders, and search Google
 - Close apps, but only after you say yes
 - Volume, media keys, and CPU, memory and battery levels
@@ -39,6 +44,17 @@ next time it starts.
 - **Settings** changes the voice, talking speed, how easily it wakes, and when
   it goes back to sleep.
 
+- **Ctrl+Alt+J** opens ARVIS from any app and wakes it. Change it with `hotkey`
+  in `arvis_settings.json`.
+
+## Keeping it running
+
+In **Settings**, "Start with Windows" starts ARVIS hidden, with an icon near the
+clock, and "Keep listening when I close the window" does the same for a normal
+start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
+with Windows" on again. Started this way there is no terminal, so messages,
+including what you said, go to `arvis_data/arvis.log` until the next start.
+
 ## Your own voice
 
 Set `voice` and `voice_speed` in `arvis_settings.json`. A speed of 0 is normal
@@ -63,6 +79,11 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   recognised here. Only the text of what you said is sent to Groq. The first
   start downloads a 480 MB speech model; until it is ready, or if it can't be
   set up, your voice goes to Groq once "Hey Jarvis" is heard.
+- **The Gemini backup** is only used if you add a key. Google may use what is sent
+  on its free plan to improve its products, so ARVIS sends it your question and
+  its own replies, but never your clipboard, screen or saved facts.
+- **Web answers** send a short search to search engines, and **the weather** sends
+  the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
   you say "go to sleep". Set `auto_sleep_minutes` in `arvis_settings.json` to
   do this automatically.

@@ -33,6 +33,15 @@ DEFAULTS = {
     },
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 0,
+    # Your city, for "what's the weather?".
+    "city": "",
+    # The Gemini model used when Groq's free limit is used up. It needs a
+    # GEMINI_API_KEY in .env. Empty picks the newest Flash-Lite.
+    "backup_model": "",
+    # Keep listening, with an icon near the clock, when the window is closed.
+    "stay_in_tray": False,
+    # Opens ARVIS and wakes it from any app. Empty turns it off.
+    "hotkey": "ctrl+alt+j",
     # The Groq model that looks at the screen.
     "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.

@@ -26,6 +26,7 @@ except ImportError:
 
 import memory as memory_tools
 import reminders as reminder_tools
+import web_info
 from arvis_settings import load_settings
 
 SETTINGS = load_settings()
@@ -285,6 +286,34 @@ def web_search(query):
     if _open_url("https://www.google.com/search?q=" + quote_plus(query)):
         return ActionResult(True, f"Searched Google for {query}.")
     return ActionResult(False, "I couldn't open a browser for that search.")
+
+
+def look_up(query, news=False):
+    """Read search results, so ARVIS can answer instead of opening a browser."""
+    query = str(query).strip()
+    if not query:
+        return ActionResult(False, "What would you like me to look up?")
+    found = web_info.search(query, news=news is True)
+    if not found:
+        return ActionResult(False, "I couldn't find anything online just now.")
+    return ActionResult(True, "I looked that up.", private_text=found)
+
+
+def get_weather(place=""):
+    place = str(place).strip() or SETTINGS["city"].strip()
+    if not place:
+        return ActionResult(
+            False, "Which city? Say, for example, what's the weather in Delhi. "
+            "You can save your city in Settings."
+        )
+    try:
+        report = web_info.weather(place)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"\n[WEATHER] {error!r}")
+        return ActionResult(False, "I couldn't reach the weather service just now.")
+    if report is None:
+        return ActionResult(False, f"I couldn't find a place called {place}.")
+    return ActionResult(True, report)
 
 
 def open_folder(name):
@@ -763,6 +792,8 @@ ACTIONS = {
     "close_application": close_application,
     "open_website": open_website,
     "web_search": web_search,
+    "look_up": look_up,
+    "get_weather": get_weather,
     "open_folder": open_folder,
     "change_volume": change_volume,
     "control_media": control_media,
@@ -809,8 +840,18 @@ TOOLS = [
           ["site"]),
     _tool("web_search",
           "Show Google results in the user's browser. You cannot read them. "
-          "Use only when the user asks to search or look something up.",
+          "Use only when the user asks to open or show a search.",
           {"query": {"type": "string"}}, ["query"]),
+    _tool("look_up",
+          "Search the web and read the results, to answer a question yourself. "
+          "Use it for news, sports, prices, releases and anything recent or that "
+          "you aren't sure about. Not for things you know well. Call it on its own.",
+          {"query": {"type": "string", "description": "A short web search"},
+           "news": {"type": "boolean", "description": "True for current events"}},
+          ["query"]),
+    _tool("get_weather", "Get the weather now, today and tomorrow.",
+          {"place": {"type": "string",
+                     "description": "A city. Leave out for the user's own city."}}),
     _tool("open_folder", "Open one of the user's folders.",
           {"name": {"type": "string", "enum": list(FOLDERS)}}, ["name"]),
     _tool("change_volume", "Turn the volume up or down, or toggle mute.",
@@ -954,9 +995,21 @@ def _reminder_command(command):
     return None
 
 
+_WHEN = r"(?:\s+(?:like|outside|right now|now|today|tomorrow|for (?:today|tomorrow)))*"
+WEATHER = re.compile(
+    r"(?:(?:what|how)(?:'s|\u2019s|s| is)\s+|tell me\s+|check\s+|show me\s+)?"
+    rf"(?:the\s+)?(?:weather|temperature|forecast){_WHEN}"
+    rf"(?:\s+(?:in|at|for)\s+(?!(?:the|my|this|next)\b)([^\d]+?))?{_WHEN}"
+)
+
+
 def handle_command(text):
     command = clean_phrase(text)
     lowered = command.lower()
+
+    match = WEATHER.fullmatch(lowered)
+    if match:
+        return execute_action("get_weather", {"place": match.group(1) or ""})
 
     if re.fullmatch(
         r"(?:(?:take|capture|grab|get|click)\s+)?(?:(?:a|an|the|my)\s+)?"
@@ -1034,8 +1087,7 @@ def handle_command(text):
         return None
 
     match = re.fullmatch(
-        r"(?:(?:search|google|look up|find information)\s+(?:for|about|on)|"
-        r"search|google|look up)\s+(.+)",
+        r"(?:(?:search|google)\s+(?:for|about|on)|search|google)\s+(.+)",
         command, re.IGNORECASE
     )
     if match:

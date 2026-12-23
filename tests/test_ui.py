@@ -135,6 +135,15 @@ class WindowTests(unittest.TestCase):
             self.assertEqual([arvis_ui.countdown(s) for s in (-5, 65, 3700, 90000)],
                              ["in 0:00", "in 1:05", "in 1h 01m", "in 1d 1h"])
 
+    def test_whole_window_fits_the_smallest_size(self):
+        self.window.resize(self.window.minimumSize())
+        app.processEvents()
+        self.assertEqual(self.window.size(), self.window.minimumSize())
+        for button in self.window.findChildren(QPushButton):
+            if button.objectName() == "chip":
+                needed = button.fontMetrics().horizontalAdvance(button.text())
+                self.assertLessEqual(needed, button.width() - 8, button.text())
+
     # Settings window
 
     def dialog(self, text='{"projects": {"a": "D:/a"}, "wake_threshold": 0.15}'):
