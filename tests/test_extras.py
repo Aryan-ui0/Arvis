@@ -200,6 +200,13 @@ class ExtrasTests(unittest.TestCase):
         self.startfile.assert_not_called()
         self.assertEqual(self.reminders.items, [])
 
+    def test_custom_wake_phrases(self):
+        path = os.path.join(self.home, "s.json")
+        with open(path, "w") as file:
+            json.dump({"wake_phrases": {"rise and shine": "Morning!", "bad": 5, " ": "x"}}, file)
+        self.assertEqual(arvis_settings.load_settings(path)["wake_phrases"],
+                         {"rise and shine": "Morning!"})
+
     def test_settings_file(self):
         path = os.path.join(self.home, "s.json")
         example = os.path.join(arvis_settings.HERE, "arvis_settings.example.json")

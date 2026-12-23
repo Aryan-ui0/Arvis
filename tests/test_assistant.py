@@ -420,6 +420,38 @@ class AssistantTests(unittest.TestCase):
             self.wake(text, score=score)
             self.assertFalse(voice.active, text)
 
+    # Wake phrases
+
+    def hear(self, text, recognizer=True):
+        voice.active = False
+        voice.audio_available = True
+        voice.wake_queue.put(bytes(320))
+        if recognizer:
+            voice.speech_recognizer = MagicMock()
+            voice.speech_recognizer.transcribe.return_value = text
+        with patch.object(voice.phrase_listener, "feed", return_value=bytes(3200)), \
+                patch.object(voice, "transcribe_with_groq") as cloud, \
+                patch.object(voice, "say") as say:
+            voice.run_once()
+        cloud.assert_not_called()
+        return say
+
+    def test_wake_phrases(self):
+        for text, reply in (("Wakey, wakey!", "I'm up"), ("Daddy's home.", "Welcome home"),
+                            ("I need you.", "I'm here"), ("Jarvis, I need you", "I'm here")):
+            say = self.hear(text)
+            self.assertTrue(voice.active, text)
+            self.assertIn(reply, say.call_args.args[0])
+
+    def test_conversation_does_not_wake_arvis(self):
+        for text in ("I need you to call me", "I need to go", "I need it", "Is daddy home yet?", ""):
+            self.hear(text).assert_not_called()
+            self.assertFalse(voice.active, text)
+
+    def test_wake_phrases_never_use_the_cloud(self):
+        self.hear("", recognizer=False).assert_not_called()
+        self.assertFalse(voice.active)
+
     # Speech recognition
 
     def test_speech_stays_on_the_laptop(self):

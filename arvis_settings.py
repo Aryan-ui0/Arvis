@@ -19,6 +19,12 @@ DEFAULTS = {
     # "local" turns speech into text on this laptop. "cloud" uses Groq, which
     # needs less memory but has a daily limit on the free plan.
     "speech": "local",
+    # More ways to wake ARVIS, and what it answers. They need "speech": "local".
+    "wake_phrases": {
+        "wakey wakey": "I'm up, I'm up. What do you need?",
+        "daddy's home": "Welcome home. What are we doing?",
+        "i need you": "I'm here. What do you need?"
+    },
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 0,
     # The Groq model that looks at the screen.
@@ -63,6 +69,10 @@ def load_settings(path=SETTINGS_FILE):
         else:
             print(f"\n[SETTINGS] '{name}' was ignored: wrong kind of value.")
 
+    settings["wake_phrases"] = {
+        phrase: reply for phrase, reply in settings["wake_phrases"].items()
+        if phrase.strip() and isinstance(reply, str) and reply.strip()
+    }
     settings["modes"] = {
         str(name).lower(): mode
         for name, mode in settings["modes"].items() if isinstance(mode, dict)

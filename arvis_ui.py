@@ -378,7 +378,7 @@ class MainWindow(QMainWindow):
         self.state_label.setText(self.state)
         self.state_hint.setText(hint or {
             "STANDBY": 'Say "Hey Jarvis" to activate me',
-            "DEAFENED": 'Only listening for "Hey Jarvis"',
+            "DEAFENED": 'Say "Hey Jarvis" or one of your wake phrases',
             "MIC OFF": "Microphone is disabled.",
             "TEXT ONLY": "No microphone or speaker. Type to me instead.",
             "LISTENING": "I'm listening. Keep talking naturally.",

@@ -27,6 +27,7 @@ from computer_control import (
     ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, clean_phrase,
     execute_action, handle_command
 )
+from wakephrases import PhraseListener, match_phrase
 from wakeword import WakeWordDetector
 import speech
 
@@ -86,6 +87,7 @@ audio_queue = queue.Queue(maxsize=2000)
 wake_queue = queue.Queue(maxsize=2000)
 wake_lead = deque(maxlen=WAKE_LEAD_FRAMES)
 wake_detector = None
+phrase_listener = PhraseListener()
 
 # UI integration: the desktop app sets this callback and feeds typed commands.
 ui_event_callback = None
@@ -1074,6 +1076,7 @@ WAKE_CONFIRMED = re.compile(
 )
 
 
+WAKE_REPLY = "Yes? What do you need?"
 WAKE_SURE = 0.7
 WAKE_LIKELY = 0.3
 SIMILAR_NAME = re.compile(r"\btravis\b", re.IGNORECASE)
@@ -1110,6 +1113,7 @@ def reset_wake_word():
 
     clear_queue(wake_queue)
     wake_lead.clear()
+    phrase_listener.reset()
     if wake_detector:
         wake_detector.reset()
 
@@ -1117,7 +1121,8 @@ def reset_wake_word():
 def wait_for_wake_word():
     """Listen on this laptop for a moment.
 
-    Returns None if "Hey Jarvis" wasn't said, otherwise what came after it.
+    Returns None if ARVIS wasn't woken. Otherwise returns what to show as said,
+    the command that came with it, and what to answer if there was no command.
     """
 
     # Handle all the sound that has arrived, then let the main loop continue.
@@ -1134,7 +1139,7 @@ def wait_for_wake_word():
             break
 
     if wake_detector is None:
-        return None
+        return check_wake_phrases(frames)
 
     wake_lead.extend(frames)
 
@@ -1144,7 +1149,7 @@ def wait_for_wake_word():
     report_microphone(samples, score)
 
     if not heard:
-        return None
+        return check_wake_phrases(frames)
 
     print("\n[WAKE WORD] Heard something like Hey Jarvis...")
     emit_ui_event("state", "LISTENING")
@@ -1184,7 +1189,31 @@ def wait_for_wake_word():
         emit_idle_state()
         return None
 
-    return command.strip(" ,.!?")
+    return "Hey Jarvis", command.strip(" ,.!?"), WAKE_REPLY
+
+
+def check_wake_phrases(frames):
+    """Look for the user's own wake phrases, using this laptop only."""
+
+    if speech_recognizer is None or not SETTINGS["wake_phrases"]:
+        return None
+
+    for frame in frames:
+
+        burst = phrase_listener.feed(frame)
+
+        if burst is None:
+            continue
+
+        text = speech_recognizer.transcribe(np.frombuffer(burst, dtype=np.int16))
+        phrase = match_phrase(text, SETTINGS["wake_phrases"])
+
+        if phrase and microphone_enabled.is_set():
+            print(f"\n[WAKE WORD] Heard the phrase {phrase!r}.")
+            reset_wake_word()
+            return text, "", SETTINGS["wake_phrases"][phrase]
+
+    return None
 
 
 def is_wake_word(text):
@@ -1347,19 +1376,20 @@ def run_once():
 
     if not active and SETTINGS["wake_word"] != "cloud":
 
-        command = wait_for_wake_word()
+        woken = wait_for_wake_word()
 
-        if command is None:
+        if woken is None:
             return
 
+        said, command, reply = woken
         clear_queue(audio_queue)
         active = True
 
         if command:
             handle_input(command)
         else:
-            emit_ui_event("user", "Hey Jarvis")
-            say("Yes? What do you need?")
+            emit_ui_event("user", said)
+            say(reply)
 
         last_activity = time.monotonic()
         return

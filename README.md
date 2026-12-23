@@ -29,6 +29,13 @@ The full list is in `computer_control.py`; nothing else can run.
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
 
+## Your own wake phrases
+
+Besides "Hey Jarvis", you can say "wakey wakey", "daddy's home" or "I need
+you". Say only the phrase, wait for the answer, then give your command. Change
+them, and the answers, under `wake_phrases` in `arvis_settings.json`. Phrases
+of two or more unusual words work best. They need `"speech": "local"`.
+
 ## Your own modes and projects
 
 Copy `arvis_settings.example.json` to `arvis_settings.json`, edit it and restart.

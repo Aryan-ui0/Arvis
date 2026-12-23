@@ -2,6 +2,11 @@
   "wake_word": "local",
   "wake_threshold": 0.2,
   "speech": "local",
+  "wake_phrases": {
+    "wakey wakey": "I'm up, I'm up. What do you need?",
+    "daddy's home": "Welcome home. What are we doing?",
+    "i need you": "I'm here. What do you need?"
+  },
   "auto_sleep_minutes": 0,
   "project_folders": ["D:/code"],
   "projects": {
