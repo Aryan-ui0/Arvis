@@ -21,7 +21,8 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - Volume, media keys, and CPU, memory and battery levels
 - "Take a screenshot" (saved in Pictures > ARVIS Screenshots)
 - "Remind me in 20 minutes to drink water", "set a timer for 5 minutes"
-- "Play Believer on YouTube"
+- "Play Believer on Spotify" (works without Premium; Spotify comes to the front
+  for a moment, so don't type until it starts) or "play Believer on YouTube"
 - "Open my UniLoop project" (opens it in VS Code)
 - "Study mode"
 - Copy some text or an error, then say "explain this"

@@ -17,7 +17,7 @@ import urllib.request
 import webbrowser
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import quote, quote_plus, urlsplit
 
 try:
     import psutil
@@ -26,6 +26,7 @@ except ImportError:
 
 import memory as memory_tools
 import reminders as reminder_tools
+import spotify
 import web_info
 from arvis_settings import load_settings
 
@@ -546,6 +547,28 @@ def play_youtube(query):
     return ActionResult(False, "I couldn't open a browser.")
 
 
+def play_spotify(query):
+    query = str(query).strip()
+    if not query:
+        return ActionResult(False, "What should I play?")
+
+    try:
+        playing = spotify.play(query)
+        if playing:
+            if playing.lower() == "advertisement":
+                return ActionResult(True, f"Spotify is playing an ad first, then {query}.")
+            return ActionResult(True, f"Playing {playing} on Spotify.")
+        os.startfile("spotify:search:" + quote(query, safe=""))
+    except OSError:
+        return ActionResult(
+            False, "I couldn't open Spotify. It may not be installed. "
+            f"I can play {query} on YouTube instead."
+        )
+    return ActionResult(
+        False, f"I couldn't start it myself, so I opened the Spotify results for {query}."
+    )
+
+
 # ==================================================
 # PROJECTS
 # ==================================================
@@ -800,6 +823,7 @@ ACTIONS = {
     "system_status": system_status,
     "take_screenshot": take_screenshot,
     "play_youtube": play_youtube,
+    "play_spotify": play_spotify,
     "open_project": open_project,
     "set_reminder": set_reminder,
     "list_reminders": list_reminders,
@@ -864,6 +888,12 @@ TOOLS = [
     _tool("system_status", "Get current CPU, memory and battery levels."),
     _tool("take_screenshot",
           "Save a screenshot when the user asks for one. You cannot see it."),
+    _tool("play_spotify",
+          "Play a song, artist, album or playlist in the Spotify app. Use this "
+          "for music unless the user mentions YouTube or a video.",
+          {"query": {"type": "string",
+                     "description": "Song and artist, e.g. 'Believer Imagine Dragons'"}},
+          ["query"]),
     _tool("play_youtube", "Find a song or video on YouTube and play it.",
           {"query": {"type": "string"}}, ["query"]),
     _tool("open_project", "Open one of the user's coding projects in VS Code.",
@@ -1052,6 +1082,21 @@ def handle_command(text):
     )
     if match and match.group(1) in SETTINGS["modes"]:
         return execute_action("start_mode", {"name": match.group(1)})
+
+    match = re.fullmatch(
+        r"(?:open\s+spotify\s+and\s+)?play\s+(.+?)\s+(?:on|in|from)\s+spotify"
+        r"|open\s+spotify\s+and\s+play\s+(.+)", command, re.IGNORECASE
+    )
+    if match:
+        query = match.group(1) or match.group(2)
+        vague = re.fullmatch(
+            r"(?:(?:a|some|any|the|my)\s+)?(?:music|songs?|something|it|this|that)",
+            query, re.IGNORECASE
+        )
+        # The model can ask which song, or choose one.
+        if vague or _SECOND_REQUEST.search(query):
+            return None
+        return execute_action("play_spotify", {"query": query})
 
     match = re.fullmatch(r"play\s+(.+?)\s+(?:on|from)\s+you\s?tube", command, re.IGNORECASE)
     if match and not _SECOND_REQUEST.search(match.group(1)):
