@@ -11,9 +11,14 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import browser
-import computer_control as control
-from browser import BUTTON, EDIT, LINK, TEXT
+try:
+    import pyaudio  # noqa: F401
+except ImportError:
+    sys.modules["pyaudio"] = MagicMock(paContinue=0, paInt16=8)
+
+from arvis.control import browser
+from arvis.control import computer_control as control
+from arvis.control.browser import BUTTON, EDIT, LINK, TEXT
 
 VIEW = (0, 100, 1000, 800)
 
@@ -162,7 +167,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(self.pressed, [])
 
     def test_only_the_user_can_press_enter(self):
-        import arvis_voice
+        from arvis.voice import arvis_voice
         self.assertNotIn("press_enter", {t["function"]["name"] for t in control.TOOLS})
         result = arvis_voice.run_tool_call({"name": "press_enter", "arguments": "{}"})
         self.assertFalse(result.ok)
@@ -181,7 +186,7 @@ class BrowserTests(unittest.TestCase):
 
     def test_labels_land_on_the_right_spot(self):
         from PySide6.QtWidgets import QApplication
-        from ui_widgets import NumberLabels
+        from arvis.window.ui_widgets import NumberLabels
         app = QApplication.instance() or QApplication([])
         labels = NumberLabels()
         screen = MagicMock()
@@ -197,5 +202,4 @@ class BrowserTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    sys.modules.setdefault("pyaudio", MagicMock(paContinue=0, paInt16=8))
     unittest.main()

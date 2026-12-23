@@ -26,11 +26,11 @@ except ImportError:
     sys.modules["pyaudio"] = MagicMock(paContinue=0, paInt16=8)
 
 import groq
-import arvis_voice as voice
-import computer_control as control
-from arvis_settings import load_settings
-from memory import Memory
-from reminders import Reminders
+from arvis.voice import arvis_voice as voice
+from arvis.control import computer_control as control
+from arvis.storage.arvis_settings import load_settings
+from arvis.storage.memory import Memory
+from arvis.storage.reminders import Reminders
 
 
 def words(*parts):

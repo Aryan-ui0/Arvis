@@ -7,8 +7,9 @@ Restart ARVIS after changing it.
 import json
 import os
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_FILE = os.path.join(HERE, "arvis_settings.json")
+from arvis.paths import ROOT
+
+SETTINGS_FILE = os.path.join(ROOT, "arvis_settings.json")
 
 DEFAULTS = {
     # ARVIS's voice, and how fast it talks: 0 is normal, -10 is 10% slower.

@@ -7,7 +7,7 @@ pressed while Spotify is the window in front, so nothing is typed elsewhere.
 
 import time
 
-import windows_input as win
+from arvis.control import windows_input as win
 
 PROGRAMS = {"spotify.exe"}
 

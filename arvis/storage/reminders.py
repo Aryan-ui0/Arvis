@@ -6,7 +6,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from arvis.paths import ROOT
+
 MAX_MINUTES = 60 * 24 * 30
 LATE_SECONDS = 120
 
@@ -45,7 +46,7 @@ def next_time(clock):
 class Reminders:
 
     def __init__(self, path=None):
-        self.path = path or os.path.join(HERE, "arvis_data", "reminders.json")
+        self.path = path or os.path.join(ROOT, "arvis_data", "reminders.json")
         self.lock = threading.RLock()  # the window can remove items too
         self.items = self._load()
 

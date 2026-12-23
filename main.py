@@ -7,12 +7,13 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-import arvis_voice
-import computer_control
-import desktop
-import browser
-from arvis_ui import MainWindow
-from ui_widgets import NumberLabels
+from arvis.voice import arvis_voice
+from arvis.control import computer_control
+from arvis.control import desktop
+from arvis.control import browser
+from arvis.paths import ROOT
+from arvis.window.arvis_ui import MainWindow
+from arvis.window.ui_widgets import NumberLabels
 
 
 class UIEventBridge(QObject):
@@ -117,7 +118,7 @@ def keep_a_log():
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(errors="replace")
         return
-    folder = os.path.join(desktop.HERE, "arvis_data")
+    folder = os.path.join(ROOT, "arvis_data")
     os.makedirs(folder, exist_ok=True)
     sys.stdout = sys.stderr = open(
         os.path.join(folder, "arvis.log"), "w", encoding="utf-8", buffering=1

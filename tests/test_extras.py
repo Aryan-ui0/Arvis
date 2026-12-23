@@ -16,10 +16,10 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PIL import Image
 
-import arvis_settings
-import computer_control as control
-from memory import MAX_FACTS, Memory
-from reminders import Reminders, describe_duration, next_time
+from arvis.storage import arvis_settings
+from arvis.control import computer_control as control
+from arvis.storage.memory import MAX_FACTS, Memory
+from arvis.storage.reminders import Reminders, describe_duration, next_time
 
 
 class ExtrasTests(unittest.TestCase):
@@ -209,7 +209,7 @@ class ExtrasTests(unittest.TestCase):
 
     def test_settings_file(self):
         path = os.path.join(self.home, "s.json")
-        example = os.path.join(arvis_settings.HERE, "arvis_settings.example.json")
+        example = os.path.join(arvis_settings.ROOT, "arvis_settings.example.json")
         self.assertIn("chill", arvis_settings.load_settings(example)["modes"])
         for text in ("{oops", "[]", '{"modes": 5}'):
             with open(path, "w") as file:
@@ -271,14 +271,14 @@ class ExtrasTests(unittest.TestCase):
         after.assert_called_once()
 
     def test_wake_word_downloads_are_checked(self):
-        import wakeword
+        from arvis.voice import wakeword
         with patch.object(wakeword.urllib.request, "urlopen", return_value=io.BytesIO(b"bad")):
             with self.assertRaises(ValueError):
                 wakeword.get_model("embedding_model.onnx", self.home)
         self.assertEqual(os.listdir(self.home), [])
 
     def test_speech_model_download(self):
-        import speech
+        from arvis.voice import speech
         folder = os.path.join(self.home, "models", "parakeet")
         packed = io.BytesIO()
         with tarfile.open(fileobj=packed, mode="w:bz2") as tar:
@@ -304,7 +304,7 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(folder)), ["parakeet"])
 
     def test_speech_model_can_live_on_another_drive(self):
-        import speech
+        from arvis.voice import speech
         old = os.path.join(self.home, "arvis", speech.MODEL_NAME)
         chosen = os.path.join(self.home, "other drive")
         quiet = lambda text: None

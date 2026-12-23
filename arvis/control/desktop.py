@@ -10,7 +10,8 @@ import threading
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from arvis.paths import ROOT
+
 
 # ==================================================
 # STARTING WITH WINDOWS
@@ -29,7 +30,7 @@ def startup_command():
     python = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
     if not os.path.isfile(python):
         raise OSError("pythonw.exe is missing from your Python folder.")
-    return f'"{python}" "{os.path.join(HERE, "main.py")}" --background'
+    return f'"{python}" "{os.path.join(ROOT, "main.py")}" --background'
 
 
 def starts_with_windows():
@@ -141,11 +142,13 @@ class SingleInstance(QObject):
 
     def _connected(self):
         socket = self.server.nextPendingConnection()
-
-        def read():
-            if b"show" in bytes(socket.readAll()):
-                self.show_requested.emit()
-
-        socket.readyRead.connect(read)
-        socket.disconnected.connect(socket.deleteLater)
-        read()
+        if socket is None:
+            return
+        # The other copy sends its word straight away.
+        if not socket.bytesAvailable():
+            socket.waitForReadyRead(300)
+        wants_window = b"show" in bytes(socket.readAll())
+        socket.close()
+        socket.deleteLater()
+        if wants_window:
+            self.show_requested.emit()

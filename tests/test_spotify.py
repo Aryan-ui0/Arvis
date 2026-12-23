@@ -11,9 +11,9 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import computer_control as control
-import spotify
-import windows_input as win
+from arvis.control import computer_control as control
+from arvis.control import spotify
+from arvis.control import windows_input as win
 
 
 class FakeWindows:

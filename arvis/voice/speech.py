@@ -13,8 +13,9 @@ import urllib.request
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL_FOLDER = os.path.join(HERE, "arvis_data", "models", "parakeet-tdt-0.6b-v2")
+from arvis.paths import ROOT
+
+MODEL_FOLDER = os.path.join(ROOT, "arvis_data", "models", "parakeet-tdt-0.6b-v2")
 
 MODEL_NAME = os.path.basename(MODEL_FOLDER)
 

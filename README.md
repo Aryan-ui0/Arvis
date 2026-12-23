@@ -33,7 +33,7 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - "Remember that my exam is on Friday", "what do you remember about me?",
   "forget everything"
 
-The full list is in `computer_control.py`; nothing else can run.
+The full list is in `arvis/control/computer_control.py`; nothing else can run.
 
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
@@ -107,6 +107,19 @@ The AI model runs on Groq, and the voice comes from Microsoft.
 
 "Explain this" sends the text you copied to Groq. ARVIS refuses text that looks
 like a password or key, but it can't recognise every one.
+
+## Where things are
+
+| Place | What is in it |
+|---|---|
+| `main.py` | Starts ARVIS |
+| `arvis/voice/` | Wake word, speech to text, the AI model and the voice |
+| `arvis/control/` | Apps, browser, Spotify, weather, web answers, Windows startup |
+| `arvis/window/` | The window, the orb and the settings window |
+| `arvis/storage/` | Settings, saved facts and reminders |
+| `tests/` | Automatic checks |
+| `extras/` | Old files ARVIS doesn't use |
+| `arvis_settings.json`, `.env`, `arvis_data/` | Your settings, keys and data. Not on GitHub |
 
 ## Tests
 

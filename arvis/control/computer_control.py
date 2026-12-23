@@ -24,12 +24,12 @@ try:
 except ImportError:
     psutil = None
 
-import browser
-import memory as memory_tools
-import reminders as reminder_tools
-import spotify
-import web_info
-from arvis_settings import load_settings
+from arvis.control import browser
+from arvis.storage import memory as memory_tools
+from arvis.storage import reminders as reminder_tools
+from arvis.control import spotify
+from arvis.control import web_info
+from arvis.storage.arvis_settings import load_settings
 
 SETTINGS = load_settings()
 REMINDERS = reminder_tools.Reminders()

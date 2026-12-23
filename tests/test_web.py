@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ddgs.exceptions import DDGSException
 
-import computer_control as control
-import web_info
+from arvis.control import computer_control as control
+from arvis.control import web_info
 
 PLACE = {"results": [{"name": "Delhi", "country": "India", "latitude": 28.6, "longitude": 77.2}]}
 REPORT = {

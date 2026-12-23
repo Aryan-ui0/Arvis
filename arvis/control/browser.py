@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
-import windows_input as win
+from arvis.control import windows_input as win
 
 try:
     from _ctypes import COMError

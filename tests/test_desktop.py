@@ -20,8 +20,8 @@ except ImportError:
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import QApplication
 
-import arvis_voice
-import desktop
+from arvis.voice import arvis_voice
+from arvis.control import desktop
 import main
 
 app = QApplication.instance() or QApplication([])
@@ -140,7 +140,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_messages_go_to_a_file_without_a_console(self):
         with tempfile.TemporaryDirectory() as folder:
-            with patch.object(desktop, "HERE", folder), \
+            with patch.object(main, "ROOT", folder), \
                     patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
                 main.keep_a_log()
                 print("hello")

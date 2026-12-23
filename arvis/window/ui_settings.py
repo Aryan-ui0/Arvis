@@ -6,8 +6,8 @@ from PySide6.QtWidgets import (
     QPushButton, QSlider, QSpinBox, QVBoxLayout
 )
 
-import desktop
-from arvis_settings import save_settings
+from arvis.control import desktop
+from arvis.storage.arvis_settings import save_settings
 
 VOICES = (
     ("Jenny - American, female", "en-US-JennyNeural"),

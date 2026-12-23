@@ -24,13 +24,13 @@ from groq import Groq
 from groq.types.chat import ChatCompletionChunk
 from pywebrtc_audio import AudioProcessor
 
-from computer_control import (
+from arvis.control.computer_control import (
     ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, USER_ONLY, clean_phrase,
     execute_action, handle_command
 )
-from wakephrases import PhraseListener, match_phrase
-from wakeword import WakeWordDetector
-import speech
+from arvis.voice.wakephrases import PhraseListener, match_phrase
+from arvis.voice.wakeword import WakeWordDetector
+from arvis.voice import speech
 
 
 # ==================================================

@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import computer_control as control
+from arvis.control import computer_control as control
 
 
 class ControlTests(unittest.TestCase):

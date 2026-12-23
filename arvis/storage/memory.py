@@ -5,7 +5,8 @@ import os
 import threading
 from datetime import datetime
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from arvis.paths import ROOT
+
 MAX_FACTS = 50
 MAX_LENGTH = 200
 
@@ -13,7 +14,7 @@ MAX_LENGTH = 200
 class Memory:
 
     def __init__(self, path=None):
-        self.path = path or os.path.join(HERE, "arvis_data", "memory.json")
+        self.path = path or os.path.join(ROOT, "arvis_data", "memory.json")
         self.lock = threading.RLock()  # the window can remove facts too
         self.facts = self._load()
 

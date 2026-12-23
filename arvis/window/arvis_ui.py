@@ -16,9 +16,9 @@ try:
 except ImportError:
     psutil = None
 
-import computer_control as control
-from ui_settings import SettingsDialog
-from ui_widgets import (
+from arvis.control import computer_control as control
+from arvis.window.ui_settings import SettingsDialog
+from arvis.window.ui_widgets import (
     AMBER, CYAN, GREEN, MUTED, STATE_COLORS, WHITE, ChatBubble, Gauge, ListRow, Orb,
     ThinkingDots
 )

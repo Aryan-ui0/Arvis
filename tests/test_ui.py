@@ -16,13 +16,13 @@ from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
-import arvis_settings
-import arvis_ui
-import computer_control as control
-from memory import Memory
-from reminders import Reminders
-from ui_settings import SettingsDialog
-from ui_widgets import ChatBubble, ListRow
+from arvis.storage import arvis_settings
+from arvis.window import arvis_ui
+from arvis.control import computer_control as control
+from arvis.storage.memory import Memory
+from arvis.storage.reminders import Reminders
+from arvis.window.ui_settings import SettingsDialog
+from arvis.window.ui_widgets import ChatBubble, ListRow
 
 app = QApplication.instance() or QApplication([])
 
