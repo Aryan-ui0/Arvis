@@ -39,7 +39,6 @@ client = Groq(
 MODEL = "openai/gpt-oss-120b"
 VOICE = "en-GB-RyanNeural"
 
-SILENCE_TIMEOUT = 12
 MAX_UTTERANCE_SECONDS = 8
 
 RATE = 16000
@@ -53,6 +52,50 @@ END_SILENCE_FRAMES = 55
 CAPTURE_TAIL_FRAMES = 40
 
 audio_queue = queue.Queue(maxsize=1200)
+
+# UI integration: the desktop app sets this callback and feeds typed commands.
+ui_event_callback = None
+typed_command_queue = queue.Queue()
+shutdown_event = threading.Event()
+microphone_enabled = threading.Event()
+microphone_enabled.set()
+
+
+def emit_ui_event(event, value=""):
+    callback = ui_event_callback
+    if callback:
+        try:
+            callback(event, value)
+        except Exception as error:
+            print("\\n[UI EVENT ERROR]", error)
+
+
+def set_ui_callback(callback):
+    global ui_event_callback
+    ui_event_callback = callback
+
+
+def submit_text(text):
+    if text and text.strip():
+        typed_command_queue.put(text.strip())
+
+
+def set_microphone_enabled(enabled):
+    if enabled:
+        microphone_enabled.set()
+    else:
+        microphone_enabled.clear()
+
+
+def stop_speaking():
+    interrupt_event.set()
+    with playback_lock:
+        playback_buffer.clear()
+
+
+def request_shutdown():
+    shutdown_event.set()
+    stop_speaking()
 
 speaking_event = threading.Event()
 interrupt_event = threading.Event()
@@ -166,7 +209,7 @@ def create_audio_callback():
                 frame = clean[start:start + FRAME_SIZE]
                 frame_bytes = frame.tobytes()
 
-                is_speech = vad.is_speech(frame_bytes, RATE)
+                is_speech = microphone_enabled.is_set() and vad.is_speech(frame_bytes, RATE)
 
                 # INTERRUPT DETECTION
 
@@ -311,6 +354,8 @@ def add_audio_to_buffer(pcm):
 def speak_response(question):
 
     print("\nYOU:", question)
+    emit_ui_event("user", question)
+    emit_ui_event("state", "THINKING")
 
     messages.append({
         "role": "user",
@@ -370,6 +415,8 @@ def speak_response(question):
                     pcm = decode_tts_audio(mp3_data)
 
                     add_audio_to_buffer(pcm)
+                    if len(pcm):
+                        emit_ui_event("state", "SPEAKING")
 
                     print("[TTS] Audio ready.")
 
@@ -496,6 +543,7 @@ def speak_response(question):
                 messages[:] = [messages[0]] + messages[-20:]
 
             print("\nARVIS:", answer)
+            emit_ui_event("assistant", answer)
 
         # --------------------------------------
         # WAIT FOR PLAYBACK
@@ -529,6 +577,8 @@ def speak_response(question):
 
         generation_done_event.set()
         playback_finished_event.set()
+        if not shutdown_event.is_set():
+            emit_ui_event("state", "LISTENING")
 
 
 # ==================================================
@@ -683,8 +733,8 @@ def execute_computer_command(text):
 
 def start_arvis():
 
+    # Start deafened: only the wake phrase is acted on until activated.
     active = False
-    last_activity = time.time()
 
     print("\n" + "=" * 50)
     print("                 A R V I S")
@@ -703,17 +753,27 @@ def start_arvis():
     pa, stream = start_audio_engine()
 
     print("Audio engine ready.")
-    print("\nSay 'Hey Jarvis' to wake me.\n")
+    print("\nDEAFENED: say 'Hey Jarvis' to activate me.\n")
+    emit_ui_event("state", "DEAFENED")
 
     try:
 
-        while True:
+        emit_ui_event("state", "DEAFENED")
+        while not shutdown_event.is_set():
 
-            if active and time.time() - last_activity > SILENCE_TIMEOUT:
+            # Text typed into the desktop interface is handled by the same
+            # command/conversation pipeline as recognized speech.
+            try:
+                typed_text = typed_command_queue.get_nowait()
+            except queue.Empty:
+                typed_text = None
 
-                active = False
-
-                print("\n[STANDBY] Say Hey Jarvis to wake me.")
+            if typed_text:
+                active = True
+                emit_ui_event("state", "THINKING")
+                if not execute_computer_command(typed_text):
+                    speak_response(typed_text)
+                continue
 
             text = listen()
 
@@ -729,7 +789,7 @@ def start_arvis():
                 if is_wake_word(text):
 
                     active = True
-                    last_activity = time.time()
+                    emit_ui_event("state", "LISTENING")
 
                     command = remove_wake_word(text)
 
@@ -743,11 +803,13 @@ def start_arvis():
 
             # ACTIVE CONVERSATION MODE
 
-            last_activity = time.time()
-
             if any(
                 phrase in normalized
                 for phrase in [
+                    "jarvis switch off",
+                    "switch off jarvis",
+                    "jarvis deafen",
+                    "deafen yourself jarvis",
                     "goodbye jarvis",
                     "go to sleep",
                     "standby mode"
@@ -755,10 +817,12 @@ def start_arvis():
             ):
 
                 speak_response(
-                    "Alright, I'll be here when you need me."
+                    "Understood. I'm deafening myself. Say Hey Jarvis when you need me."
                 )
 
                 active = False
+                emit_ui_event("state", "DEAFENED")
+                print("\n[DEAFENED] Say Hey Jarvis to activate me.")
                 continue
 
             if "reset memory" in normalized:

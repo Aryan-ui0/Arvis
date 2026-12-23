@@ -144,7 +144,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("ARVIS")
         self.resize(1440, 900)
         self.setMinimumSize(1120, 720)
-        self.state = "STANDBY"
+        self.state = "DEAFENED"
+        self.microphone_enabled = True
         self._build_ui()
         self._apply_style()
         self._start_clock()
@@ -216,11 +217,11 @@ class MainWindow(QMainWindow):
         center.addStretch(1)
         self.orb = Orb()
         center.addWidget(self.orb, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.state_label = QLabel("STANDBY")
+        self.state_label = QLabel("DEAFENED")
         self.state_label.setObjectName("stateLabel")
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(self.state_label)
-        self.state_hint = QLabel('Say "Hey Jarvis" to wake me up')
+        self.state_hint = QLabel('Say "Hey Jarvis" to activate me')
         self.state_hint.setObjectName("stateHint")
         self.state_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(self.state_hint)
@@ -291,7 +292,7 @@ class MainWindow(QMainWindow):
         footer_text.setObjectName("footer")
         footer.addWidget(footer_text)
         footer.addStretch()
-        self.footer_status = QLabel("UI PREVIEW  /  ASSISTANT NOT CONNECTED")
+        self.footer_status = QLabel("ARVIS CORE  /  CONNECTING...")
         self.footer_status.setObjectName("footer")
         footer.addWidget(self.footer_status)
         main.addLayout(footer)
@@ -373,23 +374,28 @@ class MainWindow(QMainWindow):
         self.state = state.upper()
         self.state_label.setText(self.state)
         self.state_hint.setText(hint or {
-            "STANDBY": 'Say "Hey Jarvis" to wake me up',
-            "LISTENING": "I'm listening...",
+            "STANDBY": 'Say "Hey Jarvis" to activate me',
+            "DEAFENED": 'Only listening for "Hey Jarvis"',
+            "MIC OFF": "Microphone is disabled.",
+            "LISTENING": "I'm listening. Keep talking naturally.",
             "THINKING": "Processing your request...",
             "SPEAKING": "ARVIS is responding...",
         }.get(self.state, ""))
-        self.orb.set_active(self.state != "STANDBY")
+        self.orb.set_active(self.state not in ("STANDBY", "MIC OFF"))
         self.stop_button.setEnabled(self.state in ("THINKING", "SPEAKING"))
-        self.mic_button.setText("◉  DEACTIVATE MIC" if self.state == "LISTENING" else "◉  ACTIVATE MIC")
+        self.mic_button.setText("◉  DEACTIVATE MIC" if self.microphone_enabled else "◉  ACTIVATE MIC")
 
     def toggle_microphone(self):
-        enable = self.state != "LISTENING"
-        self.set_state("LISTENING" if enable else "STANDBY")
-        self.microphone_requested.emit(enable)
+        self.microphone_enabled = not self.microphone_enabled
+        self.microphone_requested.emit(self.microphone_enabled)
+        if not self.microphone_enabled:
+            self.set_state("MIC OFF")
+        else:
+            self.set_state("DEAFENED", 'Say "Hey Jarvis" to activate me')
 
     def stop_assistant(self):
         self.stop_requested.emit()
-        self.set_state("STANDBY")
+        self.set_state("DEAFENED")
 
     def add_message(self, speaker, message, is_user=False):
         bubble = ChatBubble(speaker, message, is_user)
