@@ -264,6 +264,7 @@ class MainWindow(QMainWindow):
         self.chat_scroll.setWidgetResizable(True)
         self.chat_scroll.setObjectName("chatScroll")
         self.chat_body = QWidget()
+        self.chat_body.setObjectName("chatBody")
         self.chat_layout = QVBoxLayout(self.chat_body)
         self.chat_layout.setContentsMargins(4, 4, 4, 4)
         self.chat_layout.setSpacing(10)
@@ -322,6 +323,7 @@ class MainWindow(QMainWindow):
             QLabel#stateHint {{ color: {MUTED}; font-size: 11px; }}
             QFrame#separator {{ background: #17334c; border: none; }}
             QScrollArea#chatScroll {{ background: transparent; border: none; }}
+            QWidget#chatBody {{ background: transparent; }}
             QFrame#arvisBubble {{ background: #102b43; border: 1px solid #1c4966; border-radius: 12px; }}
             QFrame#userBubble {{ background: #123b55; border: 1px solid #22698a; border-radius: 12px; }}
             QLabel#bubbleSpeaker {{ color: {CYAN}; font-size: 9px; font-weight: 800; letter-spacing: 1px; }}
