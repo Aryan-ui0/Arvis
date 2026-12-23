@@ -129,7 +129,8 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(control.execute_action("change_volume", {"direction": "up", "percent": "loud"}).ok)
 
     def test_tools_match_actions(self):
-        self.assertEqual({t["function"]["name"] for t in control.TOOLS}, set(control.ACTIONS))
+        self.assertEqual({t["function"]["name"] for t in control.TOOLS},
+                         set(control.ACTIONS) - control.USER_ONLY)
 
 
 if __name__ == "__main__":

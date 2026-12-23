@@ -25,7 +25,7 @@ from groq.types.chat import ChatCompletionChunk
 from pywebrtc_audio import AudioProcessor
 
 from computer_control import (
-    ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, clean_phrase,
+    ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, USER_ONLY, clean_phrase,
     execute_action, handle_command
 )
 from wakephrases import PhraseListener, match_phrase
@@ -971,6 +971,9 @@ def run_tool_call(call, backup=False):
 
     if backup and call["name"] in PRIVATE_TOOLS:
         return ActionResult(False, "Not available while Gemini is filling in.")
+
+    if call["name"] in USER_ONLY:
+        return ActionResult(False, "Only the user can do that. Ask them to say it.")
 
     try:
         arguments = json.loads(call["arguments"] or "{}")

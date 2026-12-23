@@ -69,6 +69,9 @@ class SettingsDialog(QDialog):
         self.startup = QCheckBox("Start with Windows, hidden near the clock")
         self.startup.setChecked(desktop.starts_with_windows())
         self.startup.setEnabled(desktop.on_windows)
+        self.browser = QCheckBox("Click, type and scroll in my browser when I ask")
+        self.browser.setChecked(settings["browser_control"])
+        layout.addWidget(self.browser)
         layout.addWidget(self.tray)
         layout.addWidget(self.startup)
 
@@ -120,6 +123,7 @@ class SettingsDialog(QDialog):
             "auto_sleep_minutes": self.sleep.value(),
             "city": self.city.text().strip(),
             "stay_in_tray": self.tray.isChecked(),
+            "browser_control": self.browser.isChecked(),
         }
 
     def _hear(self):

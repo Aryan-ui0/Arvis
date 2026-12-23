@@ -26,6 +26,9 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - "Open my UniLoop project" (opens it in VS Code)
 - "Study mode"
 - Copy some text or an error, then say "explain this"
+- In your browser: "click the third link", "click Sign in", "scroll down",
+  "go back", "new tab", "search this site for shoes", "type hello"
+- "Show numbers" labels everything it can click; then say "click 12"
 - "What's this error?" or "explain the code on my screen"
 - "Remember that my exam is on Friday", "what do you remember about me?",
   "forget everything"
@@ -83,6 +86,11 @@ The AI model runs on Groq, and the voice comes from Microsoft.
 - **The Gemini backup** is only used if you add a key. Google may use what is sent
   on its free plan to improve its products, so ARVIS sends it your question and
   its own replies, but never your clipboard, screen or saved facts.
+- **Browser control** finds links and buttons on the laptop, using the same Windows
+  feature as screen readers. The page isn't sent anywhere; if you ask through the
+  AI model, it gets the text of what was clicked. ARVIS only clicks and types in
+  browsers, never fills in password boxes, and asks before pressing buttons such
+  as Buy, Send or Delete. It can be turned off in Settings.
 - **Web answers** send a short search to search engines, and **the weather** sends
   the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until

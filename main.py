@@ -10,7 +10,9 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 import arvis_voice
 import computer_control
 import desktop
+import browser
 from arvis_ui import MainWindow
+from ui_widgets import NumberLabels
 
 
 class UIEventBridge(QObject):
@@ -19,6 +21,7 @@ class UIEventBridge(QObject):
     look_started = Signal(object)
     look_finished = Signal()
     hotkey_pressed = Signal()
+    labels_changed = Signal(object)
 
 
 class ARVISWindow(MainWindow):
@@ -109,6 +112,10 @@ def keep_a_log():
     """Without a console, messages go to a file. It starts fresh every time."""
 
     if sys.stdout is not None:
+        for stream in (sys.stdout, sys.stderr):
+            # Some terminals can't show every letter, such as Hindi ones.
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
         return
     folder = os.path.join(desktop.HERE, "arvis_data")
     os.makedirs(folder, exist_ok=True)
@@ -219,6 +226,13 @@ def main():
         ready = threading.Event()
         bridge.look_started.emit(ready)
         ready.wait(2)
+
+    # Numbers over the browser, for "show numbers".
+    labels = NumberLabels()
+    bridge.labels_changed.connect(
+        lambda areas: labels.show_areas(areas, browser.NUMBERS_SECONDS)
+    )
+    browser.show_labels = bridge.labels_changed.emit
 
     bridge.look_started.connect(make_way)
     bridge.look_finished.connect(come_back)

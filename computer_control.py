@@ -24,6 +24,7 @@ try:
 except ImportError:
     psutil = None
 
+import browser
 import memory as memory_tools
 import reminders as reminder_tools
 import spotify
@@ -175,6 +176,7 @@ def find_vscode():
 
 def _open_url(url):
     """Open a web address in the browser set as default in Windows."""
+    browser.page_changed()
     return webbrowser.open(url, new=2)
 
 
@@ -570,6 +572,112 @@ def play_spotify(query):
 
 
 # ==================================================
+# CONTROLLING THE BROWSER
+# ==================================================
+
+def _in_browser(action):
+    """Explain what went wrong in words the user can act on."""
+
+    def run(*args, **kwargs):
+        if not SETTINGS["browser_control"]:
+            return ActionResult(False, "Browser control is turned off in Settings.")
+        try:
+            return action(*args, **kwargs)
+        except browser.NoBrowser:
+            return ActionResult(False, "I can't see an open browser window.")
+        except browser.PasswordBox:
+            return ActionResult(False, "That's a password box, so you'll have to type it.")
+        except browser.win.NotInFront:
+            return ActionResult(False, "Another window got in the way, so I stopped.")
+
+    return run
+
+
+def _short(name):
+    return name if len(name) <= 60 else name[:57].rsplit(" ", 1)[0] + "..."
+
+
+@_in_browser
+def click_item(target="", position=0, badge=False, confirmed=False):
+    try:
+        if confirmed:
+            return ActionResult(True, f"Clicked {_short(browser.click_waiting())}.")
+        name, clicked = browser.click(str(target), int(position), badge is True)
+    except browser.NothingFound:
+        wanted = f"number {position}" if badge else (
+            "that many links" if position else str(target) or "that"
+        )
+        return ActionResult(
+            False, f"I couldn't find {wanted} on the page. "
+            "Say show numbers and I'll label everything I can click."
+        )
+    if clicked:
+        return ActionResult(True, f"Clicked {_short(name) or 'the box'}.")
+    return ActionResult(
+        False, f"That clicks {_short(name)}. Say yes to confirm.", needs_confirmation=True
+    )
+
+
+@_in_browser
+def show_numbers():
+    try:
+        count = browser.show_numbers()
+    except browser.NothingFound:
+        return ActionResult(False, "I can't find anything to click on this page.")
+    return ActionResult(True, f"I found {count}. Say click and a number.")
+
+
+@_in_browser
+def scroll_page(direction="down", amount="normal"):
+    if direction not in ("up", "down", "top", "bottom"):
+        return ActionResult(False, "I can scroll up, down, to the top or to the bottom.")
+    browser.scroll(direction, {"little": 2, "lot": 15}.get(amount, 6))
+    return ActionResult(True, "Scrolled." if direction in ("up", "down")
+                        else f"This is the {direction}.")
+
+
+@_in_browser
+def search_page(text):
+    text = str(text).strip()
+    if not text:
+        return ActionResult(False, "What should I search for?")
+    try:
+        browser.search(text)
+    except browser.NothingFound:
+        return ActionResult(False, "I couldn't find a search box on this page.")
+    return ActionResult(True, f"Searched this site for {_short(text)}.")
+
+
+@_in_browser
+def type_in_page(text):
+    if not str(text).strip():
+        return ActionResult(False, "What should I type?")
+    try:
+        browser.type_text(text)
+    except browser.NothingFound:
+        return ActionResult(False, "Click a text box first, then tell me what to type.")
+    return ActionResult(True, "Typed it.")
+
+
+# Enter can send or buy something, so only the user can ask for it directly.
+BROWSER_KEYS = [name for name in browser.SHORTCUTS if name != "enter"]
+
+
+@_in_browser
+def browser_key(action):
+    if action not in BROWSER_KEYS:
+        return ActionResult(False, "I don't have a shortcut for that.")
+    browser.shortcut(action)
+    return ActionResult(True, "Done.")
+
+
+@_in_browser
+def press_enter():
+    browser.shortcut("enter")
+    return ActionResult(True, "Pressed Enter.")
+
+
+# ==================================================
 # PROJECTS
 # ==================================================
 
@@ -824,6 +932,13 @@ ACTIONS = {
     "take_screenshot": take_screenshot,
     "play_youtube": play_youtube,
     "play_spotify": play_spotify,
+    "click_item": click_item,
+    "show_numbers": show_numbers,
+    "scroll_page": scroll_page,
+    "search_page": search_page,
+    "type_in_page": type_in_page,
+    "browser_key": browser_key,
+    "press_enter": press_enter,
     "open_project": open_project,
     "set_reminder": set_reminder,
     "list_reminders": list_reminders,
@@ -929,6 +1044,36 @@ TOOLS = [
                      "description": "Words from the fact, or 'everything'"}}, ["about"]),
 ]
 
+# The model may not use these, even if it asks. Only the user's own words can.
+USER_ONLY = {"press_enter"}
+
+if SETTINGS["browser_control"]:
+    TOOLS += [
+        _tool("click_item",
+              "Click a link, button or box on the page open in the user's browser. "
+              "Give either the words on it, or its position among the results.",
+              {"target": {"type": "string", "description": "Words on it, e.g. 'Sign in'"},
+               "position": {"type": "integer",
+                            "description": "3 for the third link, -1 for the last"}}),
+        _tool("show_numbers",
+              "Label everything clickable on the page with numbers, so the user "
+              "can say which one. Use it when they can't name what to click."),
+        _tool("scroll_page", "Scroll the page open in the user's browser.",
+              {"direction": {"type": "string", "enum": ["up", "down", "top", "bottom"]},
+               "amount": {"type": "string", "enum": ["little", "normal", "lot"]}},
+              ["direction"]),
+        _tool("search_page",
+              "Search inside the website that is open now, such as YouTube or "
+              "Amazon, with its own search box. For Google, use web_search.",
+              {"text": {"type": "string"}}, ["text"]),
+        _tool("type_in_page",
+              "Type into the text box selected in the browser. Click it first. "
+              "This does not send or submit anything.",
+              {"text": {"type": "string"}}, ["text"]),
+        _tool("browser_key", "Go back or forward, refresh, or manage browser tabs.",
+              {"action": {"type": "string", "enum": BROWSER_KEYS}}, ["action"]),
+    ]
+
 if SETTINGS["modes"]:
     TOOLS.append(_tool(
         "start_mode", "Turn on one of the user's modes, such as study mode.",
@@ -945,7 +1090,7 @@ def execute_action(name, arguments=None, confirmed=False):
     arguments = dict(arguments or {})
     # Confirmation can only come from the user, never from the model.
     arguments.pop("confirmed", None)
-    if confirmed and name in ("close_application", "forget_fact"):
+    if confirmed and name in ("close_application", "forget_fact", "click_item"):
         arguments["confirmed"] = True
 
     try:
@@ -1033,9 +1178,97 @@ WEATHER = re.compile(
 )
 
 
+_PLACES = {word: number for number, words in enumerate((
+    ("first", "1st", "top"), ("second", "2nd"), ("third", "3rd"), ("fourth", "4th"),
+    ("fifth", "5th"), ("sixth", "6th"), ("seventh", "7th"), ("eighth", "8th"),
+    ("ninth", "9th"), ("tenth", "10th")
+), 1) for word in words}
+_PLACES["last"] = -1
+_NUMBERS = {word: number for number, word in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve".split(), 1
+)}
+_KEY_PHRASES = {
+    r"go back|(?:go to )?(?:the )?(?:previous|last) page": "back",
+    r"go forward": "forward",
+    r"(?:refresh|reload)(?: (?:the |this )?(?:page|tab|site))?": "refresh",
+    r"(?:open )?(?:a )?new tab": "new tab",
+    r"close (?:the |this )?tab": "close tab",
+    r"(?:reopen|restore|open) (?:the |that )?(?:last |closed )+tab": "reopen tab",
+    r"(?:go to (?:the )?)?next tab|switch tabs?": "next tab",
+    r"(?:go to (?:the )?)?previous tab": "previous tab",
+    r"zoom in": "zoom in", r"zoom out": "zoom out",
+}
+
+
+def _browser_command(command, lowered):
+    """Understand things like 'click the third link' and 'scroll down'."""
+
+    match = re.fullmatch(
+        r"scroll(?: (?:the |this )?(?:page|down page))?(?: (?:to |all the way )?(?:the )?"
+        r"(up|down|top|bottom))?(?: (?:by )?(a little|a bit|slightly|a lot|more|again))?",
+        lowered
+    )
+    if match:
+        amount = {"a little": "little", "a bit": "little", "slightly": "little",
+                  "a lot": "lot"}.get(match.group(2), "normal")
+        return execute_action("scroll_page", {
+            "direction": match.group(1) or "down", "amount": amount})
+
+    for pattern, key in _KEY_PHRASES.items():
+        if re.fullmatch(pattern, lowered):
+            return execute_action("browser_key", {"action": key})
+
+    if re.fullmatch(r"(?:show|label)(?: me)?(?: the| all)?(?: link)? (?:numbers|links)", lowered):
+        return execute_action("show_numbers")
+    if re.fullmatch(r"hide(?: the)? numbers", lowered):
+        browser.hide_numbers()
+        return ActionResult(True, "Okay.")
+    if re.fullmatch(r"(?:press|hit) enter", lowered):
+        return execute_action("press_enter")
+
+    # Said with the number labels on screen.
+    match = re.fullmatch(
+        r"(?:(?:click|open|press|select)(?: on)? )?(?:the )?(?:number |link )*(\d{1,2}|[a-z]+)",
+        lowered
+    )
+    if match and browser.numbers_are_showing():
+        number = match.group(1)
+        number = int(number) if number.isdigit() else _NUMBERS.get(number)
+        if number:
+            return execute_action("click_item", {"position": number, "badge": True})
+
+    match = re.fullmatch(
+        r"(?:click|open|play|press|select|go to)(?: on)? (?:the )?(\w+)"
+        r"(?: (?:search|youtube|google))? (?:link|result|video|one|website|site|item)"
+        r"(?: (?:on|in|from) .+)?", lowered
+    )
+    if match and match.group(1) in _PLACES:
+        return execute_action("click_item", {"position": _PLACES[match.group(1)]})
+
+    match = re.fullmatch(r"(?:click|tap)(?: on)? (?:the )?(.+)", command, re.IGNORECASE)
+    if match and not _SECOND_REQUEST.search(command):
+        return execute_action("click_item", {"target": match.group(1)})
+
+    match = re.fullmatch(
+        r"search (?:(?:on )?(?:this|the) (?:site|page|website)|here) for (.+)"
+        r"|search (?:for )?(.+?) (?:here|(?:on|in) (?:this|the) (?:site|page|website))",
+        command, re.IGNORECASE
+    )
+    if match and not _SECOND_REQUEST.search(command):
+        return execute_action("search_page", {"text": match.group(1) or match.group(2)})
+
+    match = re.fullmatch(r"type(?: in)? (.+)", command, re.IGNORECASE)
+    if match and not _SECOND_REQUEST.search(command) \
+            and not re.search(r"\b(?:press|hit|enter)\b", lowered):
+        return execute_action("type_in_page", {"text": match.group(1)})
+
+    return None
+
+
 def handle_command(text):
     command = clean_phrase(text)
     lowered = command.lower()
+
 
     match = WEATHER.fullmatch(lowered)
     if match:
@@ -1051,6 +1284,10 @@ def handle_command(text):
 
     if LOOK.fullmatch(lowered):
         return execute_action("look_at_screen")
+
+    result = _browser_command(command, lowered)
+    if result:
+        return result
 
     match = re.fullmatch(
         r"remember\s+(?:that\s+(.+)|((?:my|i|i'm|i\u2019m|i've|i\u2019ve|we)\s+.+))",

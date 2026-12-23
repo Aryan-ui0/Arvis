@@ -42,6 +42,8 @@ DEFAULTS = {
     "stay_in_tray": False,
     # Opens ARVIS and wakes it from any app. Empty turns it off.
     "hotkey": "ctrl+alt+j",
+    # Let ARVIS click, type and scroll in your browser when you ask.
+    "browser_control": True,
     # The Groq model that looks at the screen.
     "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.

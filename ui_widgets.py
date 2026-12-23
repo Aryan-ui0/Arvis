@@ -4,7 +4,7 @@ import math
 from collections import deque
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 CYAN = "#54e7ff"
@@ -299,3 +299,60 @@ class ListRow(QFrame):
         button.clicked.connect(self.removed)
         row.addLayout(words, 1)
         row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
+
+
+class NumberLabels(QWidget):
+    """Numbers drawn over the browser. The mouse goes straight through them."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.spots = []
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.hide)
+
+    def show_areas(self, areas, seconds):
+        """Areas are in real pixels, as Windows gives them."""
+        self.timer.stop()
+        if not areas:
+            self.hide()
+            return
+        x = sum(a[0] + a[2] for a in areas) / len(areas) / 2
+        y = sum(a[1] + a[3] for a in areas) / len(areas) / 2
+        screen = self._screen_at(x, y)
+        shape, scale = screen.geometry(), screen.devicePixelRatio()
+        # A screen's corner is in real pixels, but its size is scaled.
+        self.spots = [QPointF((a[0] - shape.x()) / scale, (a[1] - shape.y()) / scale)
+                      for a in areas]
+        self.setGeometry(shape)
+        self.show()
+        self.update()
+        self.timer.start(int(seconds * 1000))
+
+    def _screen_at(self, x, y):
+        for screen in QGuiApplication.screens():
+            shape, scale = screen.geometry(), screen.devicePixelRatio()
+            if 0 <= x - shape.x() < shape.width() * scale \
+                    and 0 <= y - shape.y() < shape.height() * scale:
+                return screen
+        return QGuiApplication.primaryScreen()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(self.font())
+        font.setPixelSize(13)
+        font.setBold(True)
+        p.setFont(font)
+        for number, spot in enumerate(self.spots, 1):
+            box = QRectF(max(0, spot.x() - 6), max(0, spot.y() - 8), 17 + 8 * (number > 9), 18)
+            p.setPen(QPen(QColor("#062433"), 1))
+            p.setBrush(QColor(CYAN))
+            p.drawRoundedRect(box, 5, 5)
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, str(number))
+        p.end()

@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import computer_control as control
 import spotify
+import windows_input as win
 
 
 class FakeWindows:
@@ -57,13 +58,13 @@ class FakeWindows:
         assert self.front == 7, "typed into the wrong window"
         for item in inputs[:count]:
             key = item.either.key
-            if key.flags == spotify.UNICODE:
+            if key.flags == win.UNICODE:
                 self.text += chr(key.scan)
             elif not key.flags:
                 self.keys.append(key.key)
         if self.text and self.steal_focus:
             self.front = 5
-        if self.keys[-2:] == [spotify.SHIFT, spotify.ENTER] and self.plays:
+        if self.keys[-2:] == [win.SHIFT, win.ENTER] and self.plays:
             self.title = self.plays
 
 
@@ -76,10 +77,9 @@ class SpotifyTests(unittest.TestCase):
 
         self.opened = []
         clock = iter(range(10_000))
-        process = lambda pid: MagicMock(
-            **{"name.return_value": "Spotify.exe" if pid == 7 else "WINWORD.EXE"})
+        program = lambda window: "spotify.exe" if window == 7 else "winword.exe"
         with patch.object(ctypes, "windll", MagicMock(user32=windows), create=True), \
-                patch.object(spotify.psutil, "Process", process), \
+                patch.object(win, "program", program), \
                 patch.object(spotify.time, "sleep"), \
                 patch.object(spotify.time, "monotonic", lambda: next(clock)), \
                 patch.object(os, "startfile", start, create=True):
@@ -90,7 +90,7 @@ class SpotifyTests(unittest.TestCase):
         result = self.play(windows, "tum hi ho\n\tarijit")
         self.assertEqual((result.ok, result.message), (True, "Playing Artist - Song on Spotify."))
         self.assertEqual(windows.text, "tum hi ho arijit")
-        self.assertEqual(windows.keys, [spotify.CTRL, spotify.K, spotify.SHIFT, spotify.ENTER])
+        self.assertEqual(windows.keys, [win.CTRL, ord("K"), win.SHIFT, win.ENTER])
         self.assertEqual(self.opened, [])
 
     def test_starts_spotify_first(self):
@@ -105,7 +105,7 @@ class SpotifyTests(unittest.TestCase):
         windows = FakeWindows()
         windows.steal_focus = True
         self.assertFalse(self.play(windows).ok)
-        self.assertNotIn(spotify.ENTER, windows.keys)
+        self.assertNotIn(win.ENTER, windows.keys)
 
     def test_does_not_claim_a_song_that_never_started(self):
         for title in ("Spotify Free", "Other - Tune"):
@@ -128,7 +128,7 @@ class SpotifyTests(unittest.TestCase):
 
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "64-bit only")
     def test_key_press_has_the_size_windows_expects(self):
-        self.assertEqual(ctypes.sizeof(spotify._Input), 40)
+        self.assertEqual(ctypes.sizeof(win.Input), 40)
 
     def test_phrases(self):
         with patch.object(spotify, "play", side_effect=lambda query: query):
