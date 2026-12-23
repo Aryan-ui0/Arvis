@@ -11,8 +11,9 @@ import urllib.request
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-MODEL_FOLDER = os.path.join(HERE, "arvis_data", "models")
+from arvis.paths import ROOT
+
+MODEL_FOLDER = os.path.join(ROOT, "arvis_data", "models")
 SOURCE = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
 
 # File name and SHA-256, so a damaged or altered download is never used.

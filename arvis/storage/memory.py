@@ -2,9 +2,11 @@
 
 import json
 import os
+import threading
 from datetime import datetime
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from arvis.paths import ROOT
+
 MAX_FACTS = 50
 MAX_LENGTH = 200
 
@@ -12,7 +14,8 @@ MAX_LENGTH = 200
 class Memory:
 
     def __init__(self, path=None):
-        self.path = path or os.path.join(HERE, "arvis_data", "memory.json")
+        self.path = path or os.path.join(ROOT, "arvis_data", "memory.json")
+        self.lock = threading.RLock()  # the window can remove facts too
         self.facts = self._load()
 
     def _load(self):
@@ -40,14 +43,16 @@ class Memory:
         os.replace(self.path + ".tmp", self.path)
 
     def add(self, fact):
-        self.facts.append({
-            "fact": fact, "saved": datetime.now().strftime("%d %B %Y")
-        })
-        self._save()
+        with self.lock:
+            self.facts = self.facts + [{
+                "fact": fact, "saved": datetime.now().strftime("%d %B %Y")
+            }]
+            self._save()
 
     def remove(self, facts):
-        self.facts = [item for item in self.facts if item not in facts]
-        self._save()
+        with self.lock:
+            self.facts = [item for item in self.facts if item not in facts]
+            self._save()
 
     def find(self, words):
         """Facts containing every one of the given words."""

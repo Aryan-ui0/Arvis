@@ -1,13 +1,19 @@
+import os
 import sys
 import threading
 import traceback
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-import arvis_voice
-import computer_control
-from arvis_ui import MainWindow
+from arvis.voice import arvis_voice
+from arvis.control import computer_control
+from arvis.control import desktop
+from arvis.control import browser
+from arvis.paths import ROOT
+from arvis.window.arvis_ui import MainWindow
+from arvis.window.ui_widgets import NumberLabels
 
 
 class UIEventBridge(QObject):
@@ -15,27 +21,116 @@ class UIEventBridge(QObject):
     engine_failed = Signal(str)
     look_started = Signal(object)
     look_finished = Signal()
+    hotkey_pressed = Signal()
+    labels_changed = Signal(object)
 
 
 class ARVISWindow(MainWindow):
-    def __init__(self, worker_thread):
+    def __init__(self, worker_thread, background=False):
         super().__init__()
+        self.background = background
+        self.quitting = False
+        self.stopped = False
+        self.told_hidden = False
+        self.tray = None
         self.worker_thread = worker_thread
         self.footer_status.setText("ARVIS CORE  /  STARTING VOICE ENGINE")
 
-    def closeEvent(self, event):
+    def add_tray(self):
+        """The icon near the clock."""
+
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        menu = QMenu(self)
+        for text, action in (
+            ("Open ARVIS", self.bring_to_front),
+            ("Microphone on or off", self.toggle_microphone),
+            ("Quit", self.quit),
+        ):
+            item = QAction(text, menu)
+            item.triggered.connect(action)
+            menu.addAction(item)
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip("ARVIS")
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda reason: reason != QSystemTrayIcon.ActivationReason.Context
+            and self.bring_to_front()
+        )
+        self.tray.messageClicked.connect(self.bring_to_front)
+        self.tray.show()
+
+    def tell(self, text):
+        if self.tray and not self.isVisible():
+            self.tray.showMessage("ARVIS", text, self.windowIcon(), 8000)
+
+    def let_windows_close(self):
+        self.quitting = True
+
+    def quit(self):
+        self.quitting = True
+        if self.stopped:  # quitting also closes the window, which asks again
+            return
+        self.stopped = True
+        self.hide()
+        if self.tray:
+            self.tray.hide()
         arvis_voice.request_shutdown()
         if self.worker_thread.is_alive():
             self.worker_thread.join(timeout=6)
+        QApplication.quit()
+
+    def closeEvent(self, event):
+        stay = self.background or computer_control.SETTINGS["stay_in_tray"]
+        if self.tray and stay and not self.quitting:
+            event.ignore()
+            self.hide()
+            if not self.told_hidden:
+                self.told_hidden = True
+                self.tell("I'm still here and listening. Right-click this icon to quit.")
+            return
         event.accept()
+        self.quit()
 
 
-def run_voice_engine(bridge):
+def make_icon():
+    picture = QPixmap(64, 64)
+    picture.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(picture)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    shade = QRadialGradient(24, 22, 40)
+    shade.setColorAt(0, QColor("#f4feff"))
+    shade.setColorAt(0.35, QColor("#54e7ff"))
+    shade.setColorAt(1, QColor("#0b3a5a"))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(shade)
+    painter.drawEllipse(4, 4, 56, 56)
+    painter.end()
+    return QIcon(picture)
+
+
+def keep_a_log():
+    """Without a console, messages go to a file. It starts fresh every time."""
+
+    if sys.stdout is not None:
+        for stream in (sys.stdout, sys.stderr):
+            # Some terminals can't show every letter, such as Hindi ones.
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
+        return
+    folder = os.path.join(ROOT, "arvis_data")
+    os.makedirs(folder, exist_ok=True)
+    sys.stdout = sys.stderr = open(
+        os.path.join(folder, "arvis.log"), "w", encoding="utf-8", buffering=1
+    )
+
+
+def run_voice_engine(bridge, background=False):
     try:
         arvis_voice.set_ui_callback(
             lambda event, value="": bridge.event_received.emit(event, str(value))
         )
-        arvis_voice.start_arvis()
+        arvis_voice.start_arvis(patient=background)
     except arvis_voice.SetupError as error:
         bridge.engine_failed.emit(str(error))
     except Exception:
@@ -43,21 +138,49 @@ def run_voice_engine(bridge):
 
 
 def main():
+    background = "--background" in sys.argv
+    keep_a_log()
     app = QApplication(sys.argv)
     app.setApplicationName("ARVIS")
+
+    instance = desktop.SingleInstance()
+    if instance.already_running(show=not background):
+        print("ARVIS is already running. I've opened its window.")
+        return
+    instance.listen()
+
+    app.setWindowIcon(make_icon())
+    # The window decides, because it may only be hidden.
+    app.setQuitOnLastWindowClosed(False)
 
     bridge = UIEventBridge()
     worker = threading.Thread(
         target=run_voice_engine,
-        args=(bridge,),
+        args=(bridge, background),
         name="ARVIS-Voice-Engine",
         daemon=True
     )
-    window = ARVISWindow(worker)
+    window = ARVISWindow(worker, background)
+    window.setWindowIcon(app.windowIcon())
+    window.add_tray()
+    # Never keep the laptop from shutting down.
+    app.commitDataRequest.connect(window.let_windows_close)
+    instance.show_requested.connect(window.bring_to_front)
+
+    def open_and_wake():
+        window.bring_to_front()
+        window.input.setFocus()
+        arvis_voice.wake()
+
+    bridge.hotkey_pressed.connect(open_and_wake)
+    desktop.watch_hotkey(computer_control.SETTINGS["hotkey"], bridge.hotkey_pressed.emit)
 
     window.user_message.connect(arvis_voice.submit_text)
     window.microphone_requested.connect(arvis_voice.set_microphone_enabled)
     window.stop_requested.connect(arvis_voice.stop_speaking)
+    window.wake_requested.connect(arvis_voice.toggle_awake)
+    window.preview_requested.connect(arvis_voice.preview_voice)
+    window.orb.level_source = arvis_voice.get_sound_levels
 
     def handle_engine_event(event, value):
         if event == "state":
@@ -73,12 +196,13 @@ def main():
             }
             window.footer_status.setText(statuses.get(value, "ARVIS CORE"))
         elif event == "user":
-            window.add_message("YOU", value, True)
+            window.add_message("You", value, True)
         elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
         elif event == "attention":
             # Flashes the taskbar button if the window is in the background.
             QApplication.alert(window)
+            window.tell("You have a reminder.")
 
     bridge.event_received.connect(handle_engine_event)
 
@@ -104,6 +228,13 @@ def main():
         bridge.look_started.emit(ready)
         ready.wait(2)
 
+    # Numbers over the browser, for "show numbers".
+    labels = NumberLabels()
+    bridge.labels_changed.connect(
+        lambda areas: labels.show_areas(areas, browser.NUMBERS_SECONDS)
+    )
+    browser.show_labels = bridge.labels_changed.emit
+
     bridge.look_started.connect(make_way)
     bridge.look_finished.connect(come_back)
     computer_control.before_look = before_look
@@ -112,11 +243,13 @@ def main():
     def handle_engine_error(details):
         window.footer_status.setText("ARVIS CORE  /  ENGINE ERROR")
         window.set_state("STANDBY", "The voice engine encountered an error.")
+        window.bring_to_front()
         QMessageBox.critical(window, "ARVIS voice engine error", details)
 
     bridge.engine_failed.connect(handle_engine_error)
 
-    window.show()
+    if not background or window.tray is None:
+        window.show()
     worker.start()
     sys.exit(app.exec())
 

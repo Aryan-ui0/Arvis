@@ -1,0 +1,358 @@
+"""The drawn and reusable pieces of the ARVIS window."""
+
+import math
+from collections import deque
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
+
+CYAN = "#54e7ff"
+GREEN = "#54e6b0"
+VIOLET = "#a78bfa"
+AMBER = "#ffc46b"
+SLATE = "#5b7288"
+WHITE = "#eaf7ff"
+MUTED = "#7892aa"
+
+STATE_COLORS = {
+    "LISTENING": CYAN,
+    "THINKING": VIOLET,
+    "SPEAKING": GREEN,
+    "TEXT ONLY": AMBER,
+    "MIC OFF": SLATE,
+    "STANDBY": SLATE,
+    "DEAFENED": "#3f8fd8",
+}
+
+
+def _blend(old, new, amount):
+    return QColor(*(
+        round(a + (b - a) * amount)
+        for a, b in zip(old.getRgb()[:3], new.getRgb()[:3])
+    ))
+
+
+class Orb(QWidget):
+    """The ARVIS core. Moves with the microphone and ARVIS's own voice."""
+
+    clicked = Signal()
+    BARS = 72
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(170, 170)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName("Wake ARVIS or stop it talking")
+        self.state = "DEAFENED"
+        self.color = QColor(STATE_COLORS[self.state])
+        self.level_source = lambda: (0.0, 0.0)
+        self.level = 0.0
+        self.history = deque([0.0] * (self.BARS // 2), maxlen=self.BARS // 2)
+        self.phase = 0.0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.animate)
+        self.timer.start(33)
+
+    def set_state(self, state):
+        self.state = state
+
+    def animate(self):
+        if not self.isVisible() or self.window().isMinimized():
+            return
+        microphone, voice = self.level_source()
+        target = {"SPEAKING": voice, "LISTENING": microphone,
+                  "DEAFENED": microphone * 0.5}.get(self.state, 0.0)
+        # Quiet speech should still be visible.
+        target = min(1.0, target) ** 0.5
+        self.level += (target - self.level) * (0.6 if target > self.level else 0.18)
+        self.history.appendleft(self.level)
+        self.color = _blend(self.color, QColor(STATE_COLORS.get(self.state, CYAN)), 0.12)
+        self.phase += {"THINKING": 0.09, "SPEAKING": 0.05, "LISTENING": 0.04}.get(self.state, 0.015)
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.pos()):
+            self.clicked.emit()
+
+    def _shade(self, alpha):
+        color = QColor(self.color)
+        color.setAlpha(alpha)
+        return color
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        size = min(self.width(), self.height())
+        radius = size * 0.2 * (1 + 0.03 * math.sin(self.phase * 1.7) + 0.16 * self.level)
+
+        glow = QRadialGradient(center, size * 0.5)
+        glow.setColorAt(0, self._shade(80 + int(70 * self.level)))
+        glow.setColorAt(0.55, self._shade(22))
+        glow.setColorAt(1, self._shade(0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(center, size * 0.5, size * 0.5)
+
+        # Sound bars. New sound starts at the top and travels down both sides.
+        inner = size * 0.315
+        for i in range(self.BARS):
+            step = i if i < self.BARS // 2 else self.BARS - 1 - i
+            value = self.history[step]
+            angle = math.tau * (i + 0.5) / self.BARS - math.pi / 2
+            length = size * (0.008 + 0.13 * value * (0.65 + 0.35 * math.sin(i * 2.4 + self.phase * 3)))
+            pen = QPen(self._shade(70 + int(170 * value)), max(1.6, size * 0.007))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            way = QPointF(math.cos(angle), math.sin(angle))
+            p.drawLine(center + way * inner, center + way * (inner + length))
+
+        # Turning arcs, faster while thinking.
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for factor, speed, span, alpha in ((0.285, 1.0, 100, 200), (0.265, -0.7, 60, 130)):
+            pen = QPen(self._shade(alpha), 2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            r = size * factor
+            box = QRectF(center.x() - r, center.y() - r, 2 * r, 2 * r)
+            start = math.degrees(self.phase * speed)
+            for turn in (0, 180):
+                p.drawArc(box, int((start + turn) * 16), span * 16)
+
+        core = QRadialGradient(center - QPointF(radius * 0.3, radius * 0.35), radius * 1.5)
+        core.setColorAt(0, QColor("#f4feff"))
+        core.setColorAt(0.25, self.color.lighter(130))
+        core.setColorAt(0.7, self.color.darker(190))
+        core.setColorAt(1, self.color.darker(420))
+        p.setPen(QPen(self._shade(200), 1.4))
+        p.setBrush(core)
+        p.drawEllipse(center, radius, radius)
+        p.end()
+
+
+class Gauge(QWidget):
+    """A ring that fills up, with a line of recent values below."""
+
+    def __init__(self, name, color=CYAN):
+        super().__init__()
+        self.setFixedHeight(104)
+        self.name = name
+        self.color = color
+        self.value = None
+        self.recent = deque(maxlen=30)
+        self.note = ""
+
+    def set_value(self, value, note="", color=None):
+        self.value = value
+        self.note = note
+        self.color = color or self.color
+        if value is not None:
+            self.recent.append(value)
+        self.setAccessibleName(f"{self.name} {'unknown' if value is None else f'{value:.0f} percent'}")
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        size = 58
+        box = QRectF((self.width() - size) / 2, 4, size, size)
+
+        pen = QPen(QColor("#16304a"), 5)
+        p.setPen(pen)
+        p.drawEllipse(box)
+
+        if self.value is not None:
+            pen = QPen(QColor(self.color), 5)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(box, 90 * 16, -int(self.value * 3.6 * 16))
+
+        font = QFont(self.font())
+        font.setPixelSize(15)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QColor(WHITE))
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter,
+                   "--" if self.value is None else f"{self.value:.0f}%")
+
+        font.setPixelSize(10)
+        p.setFont(font)
+        p.setPen(QColor(MUTED))
+        p.drawText(QRectF(0, 66, self.width(), 14), Qt.AlignmentFlag.AlignCenter, self.name)
+
+        if self.note:
+            p.drawText(QRectF(0, 84, self.width(), 14), Qt.AlignmentFlag.AlignCenter, self.note)
+        elif len(self.recent) > 1:
+            left, width, top, height = 8, self.width() - 16, 84, 16
+            path = QPainterPath()
+            for i, value in enumerate(self.recent):
+                x = left + width * i / (self.recent.maxlen - 1)
+                y = top + height * (1 - value / 100)
+                path.lineTo(x, y) if i else path.moveTo(x, y)
+            p.setPen(QPen(QColor(self.color), 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+        p.end()
+
+
+class ChatBubble(QFrame):
+    def __init__(self, speaker, message, time_text="", is_user=False):
+        super().__init__()
+        self.setObjectName("userBubble" if is_user else "arvisBubble")
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Maximum)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(13, 9, 13, 10)
+        layout.setSpacing(4)
+        top = QHBoxLayout()
+        title = QLabel(speaker.upper())
+        title.setObjectName("bubbleSpeaker")
+        when = QLabel(time_text)
+        when.setObjectName("bubbleTime")
+        top.addWidget(title)
+        top.addStretch()
+        top.addWidget(when)
+        # Plain text, so nothing in a message can turn into a link or picture.
+        self.body = QTextEdit()
+        self.body.setObjectName("bubbleText")
+        self.body.setReadOnly(True)
+        self.body.setPlainText(message)
+        self.body.setAccessibleName(f"{speaker}: {message}")
+        self.body.setFrameShape(QFrame.Shape.NoFrame)
+        self.body.document().setDocumentMargin(0)
+        self.body.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addLayout(top)
+        layout.addWidget(self.body)
+
+    def fit(self, widest):
+        """Make the bubble just big enough for its text."""
+
+        self.body.ensurePolished()
+        document = self.body.document()
+        document.setDefaultFont(self.body.font())
+        document.setTextWidth(-1)
+        width = max(90, min(widest, math.ceil(document.idealWidth()) + 2))
+        document.setTextWidth(width)
+        self.body.setFixedSize(width, math.ceil(document.size().height()) + 1)
+
+
+class ThinkingDots(QFrame):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("arvisBubble")
+        self.setFixedSize(66, 34)
+        self.step = 0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._next)
+
+    def _next(self):
+        self.step += 1
+        self.update()
+
+    def showEvent(self, event):
+        self.timer.start(220)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        for i in range(3):
+            color = QColor(VIOLET)
+            color.setAlpha(255 if self.step % 3 == i else 90)
+            p.setBrush(color)
+            p.drawEllipse(QPointF(19 + i * 14, 17), 3.6, 3.6)
+        p.end()
+
+
+class ListRow(QFrame):
+    """A line of text with a button to remove it."""
+
+    removed = Signal()
+
+    def __init__(self, title, detail, remove_text):
+        super().__init__()
+        self.setObjectName("listRow")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(11, 8, 6, 8)
+        words = QVBoxLayout()
+        words.setSpacing(2)
+        text = QLabel(title)
+        text.setObjectName("rowTitle")
+        text.setWordWrap(True)
+        text.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail = QLabel(detail)
+        self.detail.setObjectName("rowDetail")
+        words.addWidget(text)
+        words.addWidget(self.detail)
+        button = QPushButton("\u2715")
+        button.setObjectName("removeButton")
+        button.setFixedSize(26, 26)
+        button.setToolTip(remove_text)
+        button.setAccessibleName(remove_text)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(self.removed)
+        row.addLayout(words, 1)
+        row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
+
+
+class NumberLabels(QWidget):
+    """Numbers drawn over the browser. The mouse goes straight through them."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.spots = []
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self.hide)
+
+    def show_areas(self, areas, seconds):
+        """Areas are in real pixels, as Windows gives them."""
+        self.timer.stop()
+        if not areas:
+            self.hide()
+            return
+        x = sum(a[0] + a[2] for a in areas) / len(areas) / 2
+        y = sum(a[1] + a[3] for a in areas) / len(areas) / 2
+        screen = self._screen_at(x, y)
+        shape, scale = screen.geometry(), screen.devicePixelRatio()
+        # A screen's corner is in real pixels, but its size is scaled.
+        self.spots = [QPointF((a[0] - shape.x()) / scale, (a[1] - shape.y()) / scale)
+                      for a in areas]
+        self.setGeometry(shape)
+        self.show()
+        self.update()
+        self.timer.start(int(seconds * 1000))
+
+    def _screen_at(self, x, y):
+        for screen in QGuiApplication.screens():
+            shape, scale = screen.geometry(), screen.devicePixelRatio()
+            if 0 <= x - shape.x() < shape.width() * scale \
+                    and 0 <= y - shape.y() < shape.height() * scale:
+                return screen
+        return QGuiApplication.primaryScreen()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(self.font())
+        font.setPixelSize(13)
+        font.setBold(True)
+        p.setFont(font)
+        for number, spot in enumerate(self.spots, 1):
+            box = QRectF(max(0, spot.x() - 6), max(0, spot.y() - 8), 17 + 8 * (number > 9), 18)
+            p.setPen(QPen(QColor("#062433"), 1))
+            p.setBrush(QColor(CYAN))
+            p.drawRoundedRect(box, 5, 5)
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, str(number))
+        p.end()

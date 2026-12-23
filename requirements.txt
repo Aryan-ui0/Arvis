@@ -12,3 +12,5 @@ edge-tts>=7.2,<8
 pillow>=11
 pyperclip>=1.9,<2
 onnxruntime>=1.20,<2
+ddgs>=9.16,<10
+comtypes>=1.4,<2; sys_platform == "win32"

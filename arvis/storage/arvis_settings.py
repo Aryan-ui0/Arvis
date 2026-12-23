@@ -7,8 +7,9 @@ Restart ARVIS after changing it.
 import json
 import os
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SETTINGS_FILE = os.path.join(HERE, "arvis_settings.json")
+from arvis.paths import ROOT
+
+SETTINGS_FILE = os.path.join(ROOT, "arvis_settings.json")
 
 DEFAULTS = {
     # ARVIS's voice, and how fast it talks: 0 is normal, -10 is 10% slower.
@@ -33,6 +34,17 @@ DEFAULTS = {
     },
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 0,
+    # Your city, for "what's the weather?".
+    "city": "",
+    # The Gemini model used when Groq's free limit is used up. It needs a
+    # GEMINI_API_KEY in .env. Empty picks the newest Flash-Lite.
+    "backup_model": "",
+    # Keep listening, with an icon near the clock, when the window is closed.
+    "stay_in_tray": False,
+    # Opens ARVIS and wakes it from any app. Empty turns it off.
+    "hotkey": "ctrl+alt+j",
+    # Let ARVIS click, type and scroll in your browser when you ask.
+    "browser_control": True,
     # The Groq model that looks at the screen.
     "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.
@@ -84,3 +96,24 @@ def load_settings(path=SETTINGS_FILE):
         for name, mode in settings["modes"].items() if isinstance(mode, dict)
     }
     return settings
+
+
+def save_settings(changes, path=SETTINGS_FILE):
+    """Update some settings in the user's file, leaving the rest as it is."""
+
+    try:
+        with open(path, encoding="utf-8-sig") as file:
+            personal = json.load(file)
+    except FileNotFoundError:
+        personal = {}
+    except ValueError:
+        # Saving now would wipe what the user wrote by hand.
+        raise ValueError("arvis_settings.json has a typing mistake in it. Fix that first.")
+
+    if not isinstance(personal, dict):
+        raise ValueError("arvis_settings.json should start with { and end with }.")
+
+    personal.update(changes)
+    with open(path + ".tmp", "w", encoding="utf-8") as file:
+        json.dump(personal, file, indent=2, ensure_ascii=False)
+    os.replace(path + ".tmp", path)

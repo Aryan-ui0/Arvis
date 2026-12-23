@@ -7,27 +7,57 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 1. Install Python 3.12 or 3.13.
 2. In this folder, run `py -3.13 -m venv .venv`, then `.venv\Scripts\python -m pip install -r requirements.txt`.
 3. Copy `.env.example` to `.env` and put your Groq key in it.
+   A free Gemini key from aistudio.google.com is optional. Gemini fills in when
+   Groq's free limit runs out.
 4. Start it with `.venv\Scripts\python main.py`.
 
 ## What it can do on the laptop
 
+- Answer questions about recent things by searching the web: "who won the
+  match?", "what are the top news stories today?"
+- "What's the weather?" (set your city in Settings) or "weather in Delhi"
 - Open apps, websites and folders, and search Google
 - Close apps, but only after you say yes
 - Volume, media keys, and CPU, memory and battery levels
 - "Take a screenshot" (saved in Pictures > ARVIS Screenshots)
 - "Remind me in 20 minutes to drink water", "set a timer for 5 minutes"
-- "Play Believer on YouTube"
+- "Play Believer on Spotify" (works without Premium; Spotify comes to the front
+  for a moment, so don't type until it starts) or "play Believer on YouTube"
 - "Open my UniLoop project" (opens it in VS Code)
 - "Study mode"
 - Copy some text or an error, then say "explain this"
+- In your browser: "click the third link", "click Sign in", "scroll down",
+  "go back", "new tab", "search this site for shoes", "type hello"
+- "Show numbers" labels everything it can click; then say "click 12"
 - "What's this error?" or "explain the code on my screen"
 - "Remember that my exam is on Friday", "what do you remember about me?",
   "forget everything"
 
-The full list is in `computer_control.py`; nothing else can run.
+The full list is in `arvis/control/computer_control.py`; nothing else can run.
 
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
+
+## The window
+
+- **The orb** moves with your voice and ARVIS's. Click it to wake ARVIS, to send
+  it back to sleep, or to stop it talking.
+- **Screenshots** shows the latest ones. Click one to open it, or **Open
+  folder** for all of them.
+- **Reminders** and **Memory** list what is saved. The cross removes one.
+- **Settings** changes the voice, talking speed, how easily it wakes, and when
+  it goes back to sleep.
+
+- **Ctrl+Alt+J** opens ARVIS from any app and wakes it. Change it with `hotkey`
+  in `arvis_settings.json`.
+
+## Keeping it running
+
+In **Settings**, "Start with Windows" starts ARVIS hidden, with an icon near the
+clock, and "Keep listening when I close the window" does the same for a normal
+start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
+with Windows" on again. Started this way there is no terminal, so messages,
+including what you said, go to `arvis_data/arvis.log` until the next start.
 
 ## Your own voice
 
@@ -53,6 +83,16 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   recognised here. Only the text of what you said is sent to Groq. The first
   start downloads a 480 MB speech model; until it is ready, or if it can't be
   set up, your voice goes to Groq once "Hey Jarvis" is heard.
+- **The Gemini backup** is only used if you add a key. Google may use what is sent
+  on its free plan to improve its products, so ARVIS sends it your question and
+  its own replies, but never your clipboard, screen or saved facts.
+- **Browser control** finds links and buttons on the laptop, using the same Windows
+  feature as screen readers. The page isn't sent anywhere; if you ask through the
+  AI model, it gets the text of what was clicked. ARVIS only clicks and types in
+  browsers, never fills in password boxes, and asks before pressing buttons such
+  as Buy, Send or Delete. It can be turned off in Settings.
+- **Web answers** send a short search to search engines, and **the weather** sends
+  the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
   you say "go to sleep". Set `auto_sleep_minutes` in `arvis_settings.json` to
   do this automatically.
@@ -67,6 +107,19 @@ The AI model runs on Groq, and the voice comes from Microsoft.
 
 "Explain this" sends the text you copied to Groq. ARVIS refuses text that looks
 like a password or key, but it can't recognise every one.
+
+## Where things are
+
+| Place | What is in it |
+|---|---|
+| `main.py` | Starts ARVIS |
+| `arvis/voice/` | Wake word, speech to text, the AI model and the voice |
+| `arvis/control/` | Apps, browser, Spotify, weather, web answers, Windows startup |
+| `arvis/window/` | The window, the orb and the settings window |
+| `arvis/storage/` | Settings, saved facts and reminders |
+| `tests/` | Automatic checks |
+| `extras/` | Old files ARVIS doesn't use |
+| `arvis_settings.json`, `.env`, `arvis_data/` | Your settings, keys and data. Not on GitHub |
 
 ## Tests
 
