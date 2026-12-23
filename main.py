@@ -4,7 +4,7 @@ import threading
 import traceback
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from arvis.voice import arvis_voice
@@ -93,22 +93,6 @@ class ARVISWindow(MainWindow):
         self.quit()
 
 
-def make_icon():
-    picture = QPixmap(64, 64)
-    picture.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(picture)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    shade = QRadialGradient(24, 22, 40)
-    shade.setColorAt(0, QColor("#f4feff"))
-    shade.setColorAt(0.35, QColor("#54e7ff"))
-    shade.setColorAt(1, QColor("#0b3a5a"))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(shade)
-    painter.drawEllipse(4, 4, 56, 56)
-    painter.end()
-    return QIcon(picture)
-
-
 def keep_a_log():
     """Without a console, messages go to a file. It starts fresh every time."""
 
@@ -149,7 +133,7 @@ def main():
         return
     instance.listen()
 
-    app.setWindowIcon(make_icon())
+    app.setWindowIcon(QIcon(os.path.join(ROOT, "assets", "arvis.ico")))
     # The window decides, because it may only be hidden.
     app.setQuitOnLastWindowClosed(False)
 

@@ -117,6 +117,7 @@ like a password or key, but it can't recognise every one.
 | `arvis/control/` | Apps, browser, Spotify, weather, web answers, Windows startup |
 | `arvis/window/` | The window, the orb and the settings window |
 | `arvis/storage/` | Settings, saved facts and reminders |
+| `assets/` | The logo. Replace `arvis.ico` to change it |
 | `tests/` | Automatic checks |
 | `extras/` | Old files ARVIS doesn't use |
 | `arvis_settings.json`, `.env`, `arvis_data/` | Your settings, keys and data. Not on GitHub |

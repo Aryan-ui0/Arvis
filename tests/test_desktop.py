@@ -138,6 +138,12 @@ class DesktopTests(unittest.TestCase):
                 window.quit()
                 shutdown.assert_called_once()
 
+    def test_logo_has_every_size_windows_uses(self):
+        from PySide6.QtGui import QIcon
+        icon = QIcon(os.path.join(main.ROOT, "assets", "arvis.ico"))
+        sizes = {size.width() for size in icon.availableSizes()}
+        self.assertLessEqual({16, 24, 32, 48, 256}, sizes)
+
     def test_messages_go_to_a_file_without_a_console(self):
         with tempfile.TemporaryDirectory() as folder:
             with patch.object(main, "ROOT", folder), \
