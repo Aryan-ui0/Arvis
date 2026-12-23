@@ -130,6 +130,7 @@ class ChatBubble(QFrame):
         body = QLabel(message)
         body.setObjectName("bubbleText")
         body.setWordWrap(True)
+        body.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(title)
         layout.addWidget(body)
 
@@ -144,7 +145,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("ARVIS")
         self.resize(1440, 900)
         self.setMinimumSize(1120, 720)
-        self.state = "STANDBY"
+        self.state = "DEAFENED"
+        self.microphone_enabled = True
         self._build_ui()
         self._apply_style()
         self._start_clock()
@@ -173,7 +175,7 @@ class MainWindow(QMainWindow):
         self.clock.setObjectName("clock")
         header.addWidget(self.clock)
         header.addSpacing(18)
-        self.connection = QLabel("●  LOCAL SYSTEM")
+        self.connection = QLabel("●  CLOUD AI (GROQ)")
         self.connection.setObjectName("connection")
         header.addWidget(self.connection)
         main.addLayout(header)
@@ -201,7 +203,7 @@ class MainWindow(QMainWindow):
             card.setMinimumHeight(86)
             left.addWidget(card)
         left.addStretch()
-        left_note = QLabel("SECURE SESSION\nAll sensitive actions require confirmation.")
+        left_note = QLabel("SAFETY\nARVIS asks before closing apps.")
         left_note.setObjectName("smallNote")
         left.addWidget(left_note)
         left_wrap = QFrame()
@@ -216,11 +218,11 @@ class MainWindow(QMainWindow):
         center.addStretch(1)
         self.orb = Orb()
         center.addWidget(self.orb, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.state_label = QLabel("STANDBY")
+        self.state_label = QLabel("DEAFENED")
         self.state_label.setObjectName("stateLabel")
         self.state_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(self.state_label)
-        self.state_hint = QLabel('Say "Hey Jarvis" to wake me up')
+        self.state_hint = QLabel('Say "Hey Jarvis" to activate me')
         self.state_hint.setObjectName("stateHint")
         self.state_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         center.addWidget(self.state_hint)
@@ -228,7 +230,7 @@ class MainWindow(QMainWindow):
 
         controls = QHBoxLayout()
         controls.setSpacing(10)
-        self.mic_button = QPushButton("◉  ACTIVATE MIC")
+        self.mic_button = QPushButton("◉  DEACTIVATE MIC")
         self.mic_button.setObjectName("primaryButton")
         self.mic_button.clicked.connect(self.toggle_microphone)
         self.stop_button = QPushButton("■  STOP")
@@ -262,6 +264,7 @@ class MainWindow(QMainWindow):
         self.chat_scroll.setWidgetResizable(True)
         self.chat_scroll.setObjectName("chatScroll")
         self.chat_body = QWidget()
+        self.chat_body.setObjectName("chatBody")
         self.chat_layout = QVBoxLayout(self.chat_body)
         self.chat_layout.setContentsMargins(4, 4, 4, 4)
         self.chat_layout.setSpacing(10)
@@ -291,12 +294,12 @@ class MainWindow(QMainWindow):
         footer_text.setObjectName("footer")
         footer.addWidget(footer_text)
         footer.addStretch()
-        self.footer_status = QLabel("UI PREVIEW  /  ASSISTANT NOT CONNECTED")
+        self.footer_status = QLabel("ARVIS CORE  /  CONNECTING...")
         self.footer_status.setObjectName("footer")
         footer.addWidget(self.footer_status)
         main.addLayout(footer)
 
-        self.add_message("ARVIS", "Interface online. Voice engine connection is the next step.")
+        self.add_message("ARVIS", "Say \"Hey Jarvis\" or type a message below.")
 
     def _apply_style(self):
         self.setStyleSheet(f"""
@@ -320,6 +323,7 @@ class MainWindow(QMainWindow):
             QLabel#stateHint {{ color: {MUTED}; font-size: 11px; }}
             QFrame#separator {{ background: #17334c; border: none; }}
             QScrollArea#chatScroll {{ background: transparent; border: none; }}
+            QWidget#chatBody {{ background: transparent; }}
             QFrame#arvisBubble {{ background: #102b43; border: 1px solid #1c4966; border-radius: 12px; }}
             QFrame#userBubble {{ background: #123b55; border: 1px solid #22698a; border-radius: 12px; }}
             QLabel#bubbleSpeaker {{ color: {CYAN}; font-size: 9px; font-weight: 800; letter-spacing: 1px; }}
@@ -373,23 +377,25 @@ class MainWindow(QMainWindow):
         self.state = state.upper()
         self.state_label.setText(self.state)
         self.state_hint.setText(hint or {
-            "STANDBY": 'Say "Hey Jarvis" to wake me up',
-            "LISTENING": "I'm listening...",
+            "STANDBY": 'Say "Hey Jarvis" to activate me',
+            "DEAFENED": 'Only listening for "Hey Jarvis"',
+            "MIC OFF": "Microphone is disabled.",
+            "TEXT ONLY": "No microphone or speaker. Type to me instead.",
+            "LISTENING": "I'm listening. Keep talking naturally.",
             "THINKING": "Processing your request...",
             "SPEAKING": "ARVIS is responding...",
         }.get(self.state, ""))
-        self.orb.set_active(self.state != "STANDBY")
+        self.orb.set_active(self.state not in ("STANDBY", "MIC OFF", "TEXT ONLY"))
         self.stop_button.setEnabled(self.state in ("THINKING", "SPEAKING"))
-        self.mic_button.setText("◉  DEACTIVATE MIC" if self.state == "LISTENING" else "◉  ACTIVATE MIC")
 
     def toggle_microphone(self):
-        enable = self.state != "LISTENING"
-        self.set_state("LISTENING" if enable else "STANDBY")
-        self.microphone_requested.emit(enable)
+        self.microphone_enabled = not self.microphone_enabled
+        self.mic_button.setText("◉  DEACTIVATE MIC" if self.microphone_enabled else "◉  ACTIVATE MIC")
+        # The voice engine replies with its real state.
+        self.microphone_requested.emit(self.microphone_enabled)
 
     def stop_assistant(self):
         self.stop_requested.emit()
-        self.set_state("STANDBY")
 
     def add_message(self, speaker, message, is_user=False):
         bubble = ChatBubble(speaker, message, is_user)

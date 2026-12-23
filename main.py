@@ -1,130 +1,95 @@
+import sys
+import threading
+import traceback
 
-import os
-import time
-from dotenv import load_dotenv
-from groq import Groq
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtWidgets import QApplication, QMessageBox
 
-load_dotenv()
-
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
-if not GROQ_API_KEY:
-    raise ValueError("GROQ_API_KEY missing from .env")
-
-client = Groq(api_key=GROQ_API_KEY)
-
-MODEL = "openai/gpt-oss-120b"
+import arvis_voice
+from arvis_ui import MainWindow
 
 
-SYSTEM_INSTRUCTION = """
-You are ARVIS, Aryan's personal AI companion.
-
-PERSONALITY:
-- Friendly, relaxed, witty and intelligent.
-- Talk naturally, like a close friend who happens to be extremely smart.
-- Don't sound like a customer support agent or corporate assistant.
-- Use light humour, sarcasm and playful remarks when appropriate.
-- Don't start every response with "Certainly, sir" or "How may I assist you?"
-- Call the user Aryan occasionally, but don't overuse his name.
-- Be concise in normal conversations.
-- Explain things properly when Aryan is learning something.
-- Be supportive without being overly dramatic.
-- Be serious when the situation requires it.
-
-LANGUAGE:
-- Understand English, Hindi and Hinglish.
-- Reply in the same language or mix of languages that Aryan uses.
-- If Aryan speaks Hindi, reply in natural Hindi.
-- If Aryan speaks Hinglish, reply naturally in Hinglish.
-- Don't force formal Hindi or translate technical terms unnecessarily.
-
-CAPABILITIES:
-- You are currently a voice-based personal assistant.
-- You cannot control the laptop unless an actual tool is available.
-- Never pretend to have performed an action you haven't performed.
-"""
+class UIEventBridge(QObject):
+    event_received = Signal(str, str)
+    engine_failed = Signal(str)
 
 
-messages = [
-    {"role": "system", "content": SYSTEM_INSTRUCTION}
-]
+class ARVISWindow(MainWindow):
+    def __init__(self, worker_thread):
+        super().__init__()
+        self.worker_thread = worker_thread
+        self.footer_status.setText("ARVIS CORE  /  STARTING VOICE ENGINE")
 
-print("\n" + "=" * 45)
-print("          A R V I S  ONLINE")
-print("=" * 45)
-print("Brain: GROQ")
-print("All systems operational.")
-print("Type 'exit' to shut down.")
-print("Type 'reset' to clear memory.")
-print("-" * 45)
+    def closeEvent(self, event):
+        arvis_voice.request_shutdown()
+        if self.worker_thread.is_alive():
+            self.worker_thread.join(timeout=6)
+        event.accept()
 
-while True:
+
+def run_voice_engine(bridge):
     try:
-        user_input = input("\nARYAN: ").strip()
+        arvis_voice.set_ui_callback(
+            lambda event, value="": bridge.event_received.emit(event, str(value))
+        )
+        arvis_voice.start_arvis()
+    except arvis_voice.SetupError as error:
+        bridge.engine_failed.emit(str(error))
+    except Exception:
+        bridge.engine_failed.emit(traceback.format_exc())
 
-        if not user_input:
-            continue
 
-        if user_input.lower() == "exit":
-            print("\nARVIS: Until next time, sir.")
-            break
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("ARVIS")
 
-        if user_input.lower() == "reset":
-            messages = [
-                {"role": "system", "content": SYSTEM_INSTRUCTION}
-            ]
-            print("\nARVIS: Memory cleared, sir.")
-            continue
+    bridge = UIEventBridge()
+    worker = threading.Thread(
+        target=run_voice_engine,
+        args=(bridge,),
+        name="ARVIS-Voice-Engine",
+        daemon=True
+    )
+    window = ARVISWindow(worker)
 
-        messages.append({"role": "user", "content": user_input})
+    window.user_message.connect(arvis_voice.submit_text)
+    window.microphone_requested.connect(arvis_voice.set_microphone_enabled)
+    window.stop_requested.connect(arvis_voice.stop_speaking)
 
-        print("\nARVIS: ", end="", flush=True)
+    def handle_engine_event(event, value):
+        if event == "state":
+            window.set_state(value)
+            statuses = {
+                "LISTENING": "ARVIS CORE  /  VOICE ENGINE ONLINE",
+                "THINKING": "ARVIS CORE  /  PROCESSING",
+                "SPEAKING": "ARVIS CORE  /  SPEAKING",
+                "STANDBY": "ARVIS CORE  /  STANDBY",
+                "DEAFENED": "ARVIS CORE  /  WAKE WORD ACTIVE",
+                "TEXT ONLY": "ARVIS CORE  /  TEXT ONLY",
+                "MIC OFF": "ARVIS CORE  /  MICROPHONE OFF",
+            }
+            window.footer_status.setText(statuses.get(value, "ARVIS CORE"))
+        elif event == "user":
+            window.add_message("YOU", value, True)
+        elif event in ("assistant", "notice"):
+            window.add_arvis_reply(value)
+        elif event == "attention":
+            # Flashes the taskbar button if the window is in the background.
+            QApplication.alert(window)
 
-        start = time.perf_counter()
-        first_token = None
-        answer = ""
+    bridge.event_received.connect(handle_engine_event)
 
-        try:
-            stream = client.chat.completions.create(
-                model=MODEL,
-                messages=messages,
-                temperature=0.7,
-                max_completion_tokens=500,
-                stream=True
-            )
+    def handle_engine_error(details):
+        window.footer_status.setText("ARVIS CORE  /  ENGINE ERROR")
+        window.set_state("STANDBY", "The voice engine encountered an error.")
+        QMessageBox.critical(window, "ARVIS voice engine error", details)
 
-            for chunk in stream:
-                content = chunk.choices[0].delta.content
+    bridge.engine_failed.connect(handle_engine_error)
 
-                if content:
-                    if first_token is None:
-                        first_token = time.perf_counter()
+    window.show()
+    worker.start()
+    sys.exit(app.exec())
 
-                    answer += content
-                    print(content, end="", flush=True)
 
-            if answer:
-                messages.append({
-                    "role": "assistant",
-                    "content": answer
-                })
-
-                total = time.perf_counter() - start
-                first = first_token - start if first_token else total
-
-                print(f"\n\n[First response: {first:.2f}s | Total: {total:.2f}s]")
-
-            else:
-                messages.pop()
-                print("\nARVIS: I didn't receive a response, sir.")
-
-        except Exception as error:
-            messages.pop()
-            print(f"\nARVIS ERROR: {error}")
-
-    except KeyboardInterrupt:
-        print("\n\nARVIS: Shutting down, sir.")
-        break
-
-    except Exception as error:
-        print(f"\nARVIS ERROR: {error}")
+if __name__ == "__main__":
+    main()

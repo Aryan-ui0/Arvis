@@ -1,3 +1,5 @@
 .env
 .venv/
 __pycache__/
+arvis_data/
+arvis_settings.json

@@ -1,0 +1,20 @@
+{
+  "project_folders": ["D:/code"],
+  "projects": {
+    "portfolio": "D:/code/my-site"
+  },
+  "modes": {
+    "study": {
+      "apps": ["vs code"],
+      "websites": ["leetcode"],
+      "volume_down": 20,
+      "minutes": 45,
+      "message": "Your study session is over. Take a break."
+    },
+    "chill": {
+      "apps": ["spotify"],
+      "websites": ["youtube"],
+      "volume_up": 20
+    }
+  }
+}

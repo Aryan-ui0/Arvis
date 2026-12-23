@@ -1,0 +1,90 @@
+"""Timers and reminders. They are saved, so they survive a restart."""
+
+import json
+import os
+import time
+from datetime import datetime, timedelta
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_MINUTES = 60 * 24 * 30
+LATE_SECONDS = 120
+
+
+def describe_duration(minutes):
+    seconds = max(1, round(minutes * 60))
+    parts = []
+    for size, name in ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")):
+        count, seconds = divmod(seconds, size)
+        if count:
+            parts.append(f"{count} {name}{'' if count == 1 else 's'}")
+    return " and ".join(parts[:2])
+
+
+def describe_time(moment):
+    when = datetime.fromtimestamp(moment)
+    clock = when.strftime("%I:%M %p").lstrip("0")
+    days = (when.date() - datetime.now().date()).days
+    if days == 0:
+        return f"at {clock}"
+    if days == 1:
+        return f"tomorrow at {clock}"
+    return f"on {when.strftime('%d %B')} at {clock}"
+
+
+def next_time(clock):
+    """The next time the clock shows HH:MM."""
+    wanted = datetime.strptime(clock.strip(), "%H:%M")
+    now = datetime.now()
+    when = now.replace(hour=wanted.hour, minute=wanted.minute, second=0, microsecond=0)
+    if when <= now:
+        when += timedelta(days=1)
+    return when.timestamp()
+
+
+class Reminders:
+
+    def __init__(self, path=None):
+        self.path = path or os.path.join(HERE, "arvis_data", "reminders.json")
+        self.items = self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as file:
+                return [
+                    {"due": float(item["due"]), "message": str(item["message"])}
+                    for item in json.load(file)
+                ]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            print("\n[REMINDERS] Couldn't read saved reminders:", error)
+            return []
+
+    def _save(self):
+        # Written to a second file first, so a crash can't leave half a file.
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path + ".tmp", "w", encoding="utf-8") as file:
+            json.dump(self.items, file, indent=2)
+        os.replace(self.path + ".tmp", self.path)
+
+    def add(self, due, message):
+        self.items.append({"due": due, "message": message})
+        self.items.sort(key=lambda item: item["due"])
+        self._save()
+
+    def remove(self, items):
+        self.items = [item for item in self.items if item not in items]
+        self._save()
+
+    def take_due(self):
+        """Remove and return the messages that should be announced now."""
+        now = time.time()
+        due = [item for item in self.items if item["due"] <= now]
+        if not due:
+            return []
+        self.remove(due)
+        return [
+            f"This was due {describe_time(item['due'])}. {item['message']}"
+            if now - item["due"] > LATE_SECONDS else item["message"]
+            for item in due
+        ]
