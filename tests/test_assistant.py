@@ -3,6 +3,7 @@
 No internet, API key or sound hardware is needed.
 Run from the project folder:  python -m unittest discover tests
 """
+import asyncio
 import base64
 import io
 import json
@@ -419,6 +420,34 @@ class AssistantTests(unittest.TestCase):
                             ("pass me the salt please", 0.5), ("Hey novice.", 0.25)):
             self.wake(text, score=score)
             self.assertFalse(voice.active, text)
+
+    # ARVIS's voice
+
+    def test_voice_and_speed_come_from_the_settings(self):
+        used = []
+
+        class FakeVoice:
+            def __init__(self, text, name, rate):
+                # The real library checks the name and speed here.
+                edge_tts_communicate(text, name, rate=rate)
+                used.append((name, rate))
+                self.name = name
+
+            async def stream(self):
+                if self.name == "en-US-GoneNeural":
+                    raise voice.edge_tts.exceptions.NoAudioReceived("none")
+                yield {"type": "audio", "data": b"mp3"}
+
+        edge_tts_communicate = voice.edge_tts.Communicate
+        with patch.object(voice.edge_tts, "Communicate", FakeVoice):
+            self.assertEqual(asyncio.run(self.real_voice("hi")), b"mp3")
+            self.assertEqual(used, [("en-US-JennyNeural", "-5%")])
+            for name, speed, rate in (("en-US-GoneNeural", 0, "+0%"), ("nonsense", 900, "+100%")):
+                voice.SETTINGS.update(voice=name, voice_speed=speed)
+                self.assertEqual(asyncio.run(self.real_voice("hi")), b"mp3")
+                self.assertEqual(used[-1], (voice.BACKUP_VOICE, rate))
+
+    real_voice = staticmethod(voice.generate_voice)
 
     # Wake phrases
 

@@ -29,6 +29,11 @@ The full list is in `computer_control.py`; nothing else can run.
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
 
+## Your own voice
+
+Set `voice` and `voice_speed` in `arvis_settings.json`. A speed of 0 is normal
+and -10 is 10% slower. `.venv\Scripts\edge-tts --list-voices` lists them all.
+
 ## Your own wake phrases
 
 Besides "Hey Jarvis", you can say "wakey wakey", "daddy's home" or "I need

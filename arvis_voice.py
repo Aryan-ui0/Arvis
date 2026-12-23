@@ -60,7 +60,8 @@ def create_client():
 client = None
 
 MODEL = "openai/gpt-oss-120b"
-VOICE = "en-GB-RyanNeural"
+# Used if the voice in the settings doesn't work.
+BACKUP_VOICE = "en-GB-RyanNeural"
 
 MAX_UTTERANCE_SECONDS = 15
 MAX_TOOL_ROUNDS = 4
@@ -410,12 +411,22 @@ def start_audio_engine():
 
 async def generate_voice(text):
 
-    communicate = edge_tts.Communicate(
-        text,
-        VOICE,
-        rate="+15%",
-        pitch="-3Hz"
-    )
+    voice = SETTINGS["voice"]
+
+    try:
+        return await request_voice(text, voice)
+    except (ValueError, edge_tts.exceptions.NoAudioReceived) as error:
+        if voice == BACKUP_VOICE:
+            raise
+        print(f"\n[VOICE] {voice} didn't work ({error}). Using {BACKUP_VOICE}.")
+        return await request_voice(text, BACKUP_VOICE)
+
+
+async def request_voice(text, voice):
+
+    speed = max(-50, min(100, int(SETTINGS["voice_speed"])))
+
+    communicate = edge_tts.Communicate(text, voice, rate=f"{speed:+d}%")
 
     audio_parts = []
 
