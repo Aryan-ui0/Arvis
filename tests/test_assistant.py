@@ -441,7 +441,7 @@ class AssistantTests(unittest.TestCase):
         edge_tts_communicate = voice.edge_tts.Communicate
         with patch.object(voice.edge_tts, "Communicate", FakeVoice):
             self.assertEqual(asyncio.run(self.real_voice("hi")), b"mp3")
-            self.assertEqual(used, [("en-US-JennyNeural", "-5%")])
+            self.assertEqual(used, [("en-US-JennyNeural", "+5%")])
             for name, speed, rate in (("en-US-GoneNeural", 0, "+0%"), ("nonsense", 900, "+100%")):
                 voice.SETTINGS.update(voice=name, voice_speed=speed)
                 self.assertEqual(asyncio.run(self.real_voice("hi")), b"mp3")

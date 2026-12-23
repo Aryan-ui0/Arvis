@@ -13,7 +13,7 @@ SETTINGS_FILE = os.path.join(HERE, "arvis_settings.json")
 DEFAULTS = {
     # ARVIS's voice, and how fast it talks: 0 is normal, -10 is 10% slower.
     "voice": "en-US-JennyNeural",
-    "voice_speed": -5,
+    "voice_speed": 5,
     # "local" hears "Hey Jarvis" on this laptop. "cloud" is the old way, which
     # sends everything the microphone picks up to Groq.
     "wake_word": "local",

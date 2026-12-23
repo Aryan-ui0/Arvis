@@ -1,6 +1,6 @@
 {
   "voice": "en-US-JennyNeural",
-  "voice_speed": -5,
+  "voice_speed": 5,
   "wake_word": "local",
   "wake_threshold": 0.2,
   "speech": "local",
