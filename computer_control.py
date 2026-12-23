@@ -4,8 +4,10 @@ Only the actions listed here can run. The language model picks an action by
 name, and execute_action() checks its arguments before anything happens.
 """
 
+import base64
 import ctypes
 import difflib
+import io
 import os
 import re
 import shutil
@@ -22,11 +24,13 @@ try:
 except ImportError:
     psutil = None
 
+import memory as memory_tools
 import reminders as reminder_tools
 from arvis_settings import load_settings
 
 SETTINGS = load_settings()
 REMINDERS = reminder_tools.Reminders()
+MEMORY = memory_tools.Memory()
 
 
 @dataclass
@@ -40,6 +44,8 @@ class ActionResult:
     # model may not run more actions after seeing it, because someone else
     # may have written it.
     private_text: str = ""
+    # A picture of the screen, as a data URL, for the vision model only.
+    image: str = ""
 
 
 # ==================================================
@@ -371,6 +377,102 @@ def take_screenshot():
     return ActionResult(True, "Screenshot saved in your ARVIS Screenshots folder.")
 
 
+# The window moves itself out of the way through these. Set by the desktop app.
+before_look = None
+after_look = None
+
+# Groq limits the size of a request, so the picture is kept well below that.
+MAX_IMAGE_SIDE = 1920
+MAX_IMAGE_BYTES = 2_500_000
+
+
+def look_at_screen():
+    """Capture the main screen for the vision model. Nothing is saved."""
+    from PIL import ImageGrab
+
+    try:
+        if before_look:
+            before_look()
+        image = ImageGrab.grab()
+    except OSError:
+        return ActionResult(False, "Windows wouldn't let me see the screen.")
+    finally:
+        if after_look:
+            after_look()
+
+    image = image.convert("RGB")
+    image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
+
+    for quality in (90, 75, 50, 25):
+        buffer = io.BytesIO()
+        image.save(buffer, "JPEG", quality=quality)
+        if buffer.tell() <= MAX_IMAGE_BYTES:
+            break
+
+    data = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return ActionResult(
+        True, "I looked at the screen.", image="data:image/jpeg;base64," + data
+    )
+
+
+# ==================================================
+# MEMORY
+# ==================================================
+
+def remember_fact(fact):
+    fact = " ".join(str(fact).split()).rstrip(". ")
+
+    if not fact:
+        return ActionResult(False, "What should I remember?")
+    if len(fact) > memory_tools.MAX_LENGTH:
+        return ActionResult(False, "That's too long for me to remember. Give me the short version.")
+    if _SECRETS.search(fact) or re.search(
+        r"\b(?:password|passcode|pin|cvv|otp)\b.{0,20}\b(?:is|are)\b", fact, re.IGNORECASE
+    ):
+        return ActionResult(
+            False, "I don't save passwords or keys, because my memory is sent to Groq."
+        )
+    if any(item["fact"].lower() == fact.lower() for item in MEMORY.facts):
+        return ActionResult(True, "I already remember that.")
+    if len(MEMORY.facts) >= memory_tools.MAX_FACTS:
+        return ActionResult(False, "My memory is full. Ask me to forget something first.")
+
+    MEMORY.add(fact)
+    return ActionResult(True, f"Got it. I'll remember: {fact}.")
+
+
+def list_memories():
+    if not MEMORY.facts:
+        return ActionResult(True, "I haven't saved anything about you yet.")
+    return ActionResult(
+        True, "Here's what I remember. " + " ".join(f"{i['fact']}." for i in MEMORY.facts)
+    )
+
+
+def forget_fact(about, confirmed=False):
+    if not MEMORY.facts:
+        return ActionResult(False, "I haven't saved anything about you yet.")
+
+    if str(about).lower().strip() in ("all", "everything"):
+        if not confirmed:
+            return ActionResult(
+                False, "That erases everything I remember about you. Say yes to confirm.",
+                needs_confirmation=True
+            )
+        MEMORY.remove(list(MEMORY.facts))
+        return ActionResult(True, "Done. I've forgotten everything I had saved.")
+
+    matches = MEMORY.find(about)
+    if not matches:
+        return ActionResult(False, f"I don't remember anything about {about}.")
+    if len(matches) > 1:
+        return ActionResult(
+            False, "Which one? " + " ".join(f"{i['fact']}." for i in matches[:5])
+        )
+    MEMORY.remove(matches)
+    return ActionResult(True, f"Forgotten: {matches[0]['fact']}.")
+
+
 # ==================================================
 # YOUTUBE
 # ==================================================
@@ -667,6 +769,10 @@ ACTIONS = {
     "cancel_reminder": cancel_reminder,
     "start_mode": start_mode,
     "read_clipboard": read_clipboard,
+    "look_at_screen": look_at_screen,
+    "remember_fact": remember_fact,
+    "list_memories": list_memories,
+    "forget_fact": forget_fact,
 }
 
 
@@ -727,8 +833,23 @@ TOOLS = [
                      "description": "A word from the reminder, or 'all'"}}),
     _tool("read_clipboard",
           "Read the text the user has copied. Use only when they refer to "
-          "something they copied, or say things like 'explain this' or 'fix "
-          "this error' without saying what it is."),
+          "something they copied, or say 'explain this' without mentioning "
+          "their screen."),
+    _tool("look_at_screen",
+          "See the user's screen and answer their question about it. Use only "
+          "when they ask about something they are looking at, such as an error "
+          "or a page. Call it on its own."),
+    _tool("remember_fact",
+          "Save a fact for good. Use when the user asks you to remember "
+          "something, or tells you a lasting fact about themselves such as a "
+          "preference or project. Tell them you saved it. Never save passwords.",
+          {"fact": {"type": "string", "description": "One short sentence, in the "
+                    "user's words, e.g. 'My favourite language is Python'"}},
+          ["fact"]),
+    _tool("list_memories", "List every saved fact about the user."),
+    _tool("forget_fact", "Erase a saved fact.",
+          {"about": {"type": "string",
+                     "description": "Words from the fact, or 'everything'"}}, ["about"]),
 ]
 
 if SETTINGS["modes"]:
@@ -747,7 +868,7 @@ def execute_action(name, arguments=None, confirmed=False):
     arguments = dict(arguments or {})
     # Confirmation can only come from the user, never from the model.
     arguments.pop("confirmed", None)
-    if confirmed and name == "close_application":
+    if confirmed and name in ("close_application", "forget_fact"):
         arguments["confirmed"] = True
 
     try:
@@ -797,6 +918,14 @@ def clean_phrase(text):
         text = shorter
 
 
+LOOK = re.compile(
+    r"what(?:'s|\u2019s|s| is| does) (?:this|that|the) error(?: mean| about| here)?"
+    r"|(?:look at|check|read|see|describe) (?:my|the) screen(?: .+)?"
+    r"|what am i looking at"
+    r"|(?:what|who|where|which|why|how|look|read|explain|summari[sz]e|help|solve|"
+    r"check|describe|translate)\b.* (?:on|at) (?:my|the) screen(?: .+)?"
+)
+
 _UNITS = {"second": 1 / 60, "sec": 1 / 60, "minute": 1, "min": 1, "hour": 60, "hr": 60}
 _LENGTH = r"(\d+(?:\.\d+)?)[\s-]*(second|sec|minute|min|hour|hr)s?"
 
@@ -830,6 +959,22 @@ def handle_command(text):
         lowered
     ):
         return execute_action("take_screenshot")
+
+    if LOOK.fullmatch(lowered):
+        return execute_action("look_at_screen")
+
+    match = re.fullmatch(
+        r"remember\s+(?:that\s+(.+)|((?:my|i|i'm|i\u2019m|i've|i\u2019ve|we)\s+.+))",
+        command, re.IGNORECASE
+    )
+    if match:
+        return execute_action("remember_fact", {"fact": match.group(1) or match.group(2)})
+    if re.fullmatch(
+        r"what (?:do|have) you (?:remember|saved?|know)(?: about me)?", lowered
+    ):
+        return execute_action("list_memories")
+    if re.fullmatch(r"forget everything(?: (?:about me|you know(?: about me)?))?", lowered):
+        return execute_action("forget_fact", {"about": "everything"})
 
     result = _reminder_command(command)
     if result:

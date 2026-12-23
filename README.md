@@ -20,11 +20,26 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - "Open my UniLoop project" (opens it in VS Code)
 - "Study mode"
 - Copy some text or an error, then say "explain this"
+- "What's this error?" or "explain the code on my screen"
+- "Remember that my exam is on Friday", "what do you remember about me?",
+  "forget everything"
 
 The full list is in `computer_control.py`; nothing else can run.
 
 Timers only go off while ARVIS is running. Any you missed are announced the
 next time it starts.
+
+## Your own voice
+
+Set `voice` and `voice_speed` in `arvis_settings.json`. A speed of 0 is normal
+and -10 is 10% slower. `.venv\Scripts\edge-tts --list-voices` lists them all.
+
+## Your own wake phrases
+
+Besides "Hey Jarvis", you can say "wakey wakey", "daddy's home" or "I need
+you". Say only the phrase, wait for the answer, then give your command. Change
+them, and the answers, under `wake_phrases` in `arvis_settings.json`. Phrases
+of two or more unusual words work best. They need `"speech": "local"`.
 
 ## Your own modes and projects
 
@@ -32,10 +47,23 @@ Copy `arvis_settings.example.json` to `arvis_settings.json`, edit it and restart
 
 ## Privacy
 
-Speech recognition and the AI model run on Groq, and the voice comes from
-Microsoft. While the microphone is on, speech it picks up is sent to Groq, even
-before "Hey Jarvis", because that is how the wake phrase is recognised. Turn the
-microphone off in the window to stop this.
+The AI model runs on Groq, and the voice comes from Microsoft.
+
+- **Your voice stays on the laptop.** "Hey Jarvis" and everything after it are
+  recognised here. Only the text of what you said is sent to Groq. The first
+  start downloads a 480 MB speech model; until it is ready, or if it can't be
+  set up, your voice goes to Groq once "Hey Jarvis" is heard.
+- **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
+  you say "go to sleep". Set `auto_sleep_minutes` in `arvis_settings.json` to
+  do this automatically.
+- **Slow or old laptop?** The speech model uses about 1 GB of memory. Set
+  `"speech": "cloud"` to use Groq instead, which has a daily limit.
+- **Low on space?** Set `"speech_model_folder": "D:/arvis_models"` to keep the
+  speech model on another drive. ARVIS moves it there the next time it starts.
+- **"What's this error?"** sends one picture of your main screen to Groq. It is
+  not saved on the laptop. Close anything private first.
+- **Saved facts** are kept in `arvis_data/memory.json` and sent to Groq with
+  each question. ARVIS refuses passwords it recognises.
 
 "Explain this" sends the text you copied to Groq. ARVIS refuses text that looks
 like a password or key, but it can't recognise every one.
@@ -43,3 +71,24 @@ like a password or key, but it can't recognise every one.
 ## Tests
 
 `.venv\Scripts\python -m unittest discover tests` needs no key or microphone.
+
+## Credits
+
+"Hey Jarvis" detection uses a model from
+[openWakeWord](https://github.com/dscripka/openWakeWord) by David Scripka,
+licensed CC BY-NC-SA 4.0 (non-commercial use). It is downloaded on first start.
+
+Speech recognition uses NVIDIA's
+[Parakeet TDT 0.6B v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2),
+licensed CC BY 4.0, converted by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
+
+## If "Hey Jarvis" doesn't work
+
+While waiting, the terminal prints a line every 15 seconds such as
+`[MIC] Loudest sound 12.0%, best match 0.14 (wakes at 0.2)`.
+
+- **Almost silent:** choose the right microphone in Windows sound settings and
+  allow desktop apps to use it under Privacy & security > Microphone.
+- **Loud enough but a low match:** lower `wake_threshold` in `arvis_settings.json`.
+- **No such line:** the wake word isn't running. Look for `WAKE WORD ERROR` or
+  `AUDIO ERROR` above it.

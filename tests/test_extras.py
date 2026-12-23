@@ -2,10 +2,12 @@
 
 Run from the project folder:  python -m unittest discover tests
 """
+import hashlib
 import io
 import json
 import os
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -16,6 +18,7 @@ from PIL import Image
 
 import arvis_settings
 import computer_control as control
+from memory import MAX_FACTS, Memory
 from reminders import Reminders, describe_duration, next_time
 
 
@@ -36,6 +39,8 @@ class ExtrasTests(unittest.TestCase):
         self.saved = os.path.join(self.home, "data", "reminders.json")
         self.reminders = Reminders(self.saved)
         patch.object(control, "REMINDERS", self.reminders).start()
+        self.memory = Memory(os.path.join(self.home, "data", "memory.json"))
+        patch.object(control, "MEMORY", self.memory).start()
         patch.dict(control.SETTINGS, arvis_settings.load_settings("missing.json")).start()
         self.addCleanup(patch.stopall)
 
@@ -195,6 +200,13 @@ class ExtrasTests(unittest.TestCase):
         self.startfile.assert_not_called()
         self.assertEqual(self.reminders.items, [])
 
+    def test_custom_wake_phrases(self):
+        path = os.path.join(self.home, "s.json")
+        with open(path, "w") as file:
+            json.dump({"wake_phrases": {"rise and shine": "Morning!", "bad": 5, " ": "x"}}, file)
+        self.assertEqual(arvis_settings.load_settings(path)["wake_phrases"],
+                         {"rise and shine": "Morning!"})
+
     def test_settings_file(self):
         path = os.path.join(self.home, "s.json")
         example = os.path.join(arvis_settings.HERE, "arvis_settings.example.json")
@@ -206,6 +218,117 @@ class ExtrasTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8-sig") as file:
             json.dump({"modes": {"Gym": {}}}, file)
         self.assertEqual(list(arvis_settings.load_settings(path)["modes"]), ["gym"])
+
+    # Memory
+
+    def test_remember_and_forget(self):
+        for text, fact in (("remember that I like tea", "I like tea"),
+                           ("Remember my project is called Arvis.", "my project is called Arvis")):
+            self.assertTrue(control.handle_command(text).ok)
+            self.assertEqual(self.memory.facts[-1]["fact"], fact)
+        control.remember_fact("I LIKE TEA")
+        self.assertEqual(len(Memory(self.memory.path).facts), 2)
+        self.assertIn("I like tea", control.handle_command("what do you remember about me").message)
+        self.assertFalse(control.forget_fact("coffee").ok)
+        self.assertFalse(control.forget_fact("").ok)
+        self.assertTrue(control.forget_fact("tea").ok)
+        self.assertEqual(len(self.memory.facts), 1)
+
+    def test_not_mistaken_for_memory(self):
+        for text in ("remember to call mom", "do you remember that movie", "forget it",
+                     "remember when we met"):
+            self.assertIsNone(control.handle_command(text), text)
+
+    def test_secrets_and_limits(self):
+        for fact in ("my password is hunter2", "my ATM PIN is 1234", "gsk_abcdefghijklmnop",
+                     "x" * 500, ""):
+            self.assertFalse(control.remember_fact(fact).ok, fact)
+        for number in range(MAX_FACTS + 3):
+            control.remember_fact(f"fact {number}")
+        self.assertEqual(len(self.memory.facts), MAX_FACTS)
+
+    def test_damaged_memory_is_kept_aside(self):
+        self.memory.add("x")
+        with open(self.memory.path, "w") as file:
+            file.write("{oops")
+        self.assertEqual(Memory(self.memory.path).facts, [])
+        self.assertTrue(os.path.exists(self.memory.path + ".damaged"))
+
+    # Looking at the screen
+
+    def test_screen_questions(self):
+        for text in ("what's this error", "What\u2019s this error?", "look at my screen",
+                     "what's on my screen", "explain the code on my screen", "what am I looking at"):
+            self.assertTrue(control.LOOK.fullmatch(control.clean_phrase(text).lower()), text)
+        for text in ("open notepad on my screen", "take a ss of my screen", "what's the time"):
+            self.assertFalse(control.LOOK.fullmatch(text), text)
+
+    def test_window_returns_even_if_capture_fails(self):
+        with patch.object(control, "before_look") as before, patch.object(control, "after_look") as after, \
+                patch("PIL.ImageGrab.grab", side_effect=OSError()):
+            self.assertFalse(control.look_at_screen().ok)
+        before.assert_called_once()
+        after.assert_called_once()
+
+    def test_wake_word_downloads_are_checked(self):
+        import wakeword
+        with patch.object(wakeword.urllib.request, "urlopen", return_value=io.BytesIO(b"bad")):
+            with self.assertRaises(ValueError):
+                wakeword.get_model("embedding_model.onnx", self.home)
+        self.assertEqual(os.listdir(self.home), [])
+
+    def test_speech_model_download(self):
+        import speech
+        folder = os.path.join(self.home, "models", "parakeet")
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:bz2") as tar:
+            for name in [f"model/{n}" for n in speech.FILES] + ["../../escape.txt"]:
+                info = tarfile.TarInfo(name)
+                info.size = 2
+                tar.addfile(info, io.BytesIO(b"ok"))
+        data = packed.getvalue()
+
+        def get(*args, **kwargs):
+            reply = io.BytesIO(data)
+            reply.headers = {"Content-Length": str(len(data))}
+            return reply
+
+        with patch.object(speech.urllib.request, "urlopen", get):
+            with self.assertRaises(ValueError):  # wrong checksum
+                speech.download(folder, report=lambda text: None)
+            self.assertEqual(os.listdir(os.path.dirname(folder)), [])
+            with patch.object(speech, "CHECKSUM", hashlib.sha256(data).hexdigest()):
+                speech.download(folder, report=lambda text: None)
+        self.assertTrue(speech.is_downloaded(folder))
+        self.assertEqual(sorted(os.listdir(folder)), sorted(speech.FILES))
+        self.assertEqual(os.listdir(os.path.dirname(folder)), ["parakeet"])
+
+    def test_speech_model_can_live_on_another_drive(self):
+        import speech
+        old = os.path.join(self.home, "arvis", speech.MODEL_NAME)
+        chosen = os.path.join(self.home, "other drive")
+        quiet = lambda text: None
+        with patch.object(speech, "MODEL_FOLDER", old):
+            self.assertEqual(speech.choose_folder("  ", quiet), old)
+            new = speech.choose_folder(chosen, quiet)
+            self.assertEqual(new, os.path.join(chosen, speech.MODEL_NAME))
+            os.makedirs(old)
+            for name in speech.FILES:
+                with open(os.path.join(old, name), "w") as file:
+                    file.write("model")
+            with patch.object(speech.shutil, "copytree", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    speech.choose_folder(chosen, quiet)
+            self.assertTrue(speech.is_downloaded(old))  # nothing lost
+            speech.choose_folder(chosen, quiet)
+            self.assertTrue(speech.is_downloaded(new))
+            self.assertFalse(os.path.exists(old))
+            self.assertEqual(speech.choose_folder(chosen, quiet), new)
+            self.assertEqual(os.listdir(chosen), [speech.MODEL_NAME])
+            blocked = os.path.join(self.home, "file")
+            open(blocked, "w").close()
+            with self.assertRaises(OSError):
+                speech.choose_folder(os.path.join(blocked, "x"), quiet)
 
     # Clipboard
 
