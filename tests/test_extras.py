@@ -25,6 +25,7 @@ class ExtrasTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.home = folder.name
         self.popen = patch.object(control.subprocess, "Popen").start()
+        self.browser = patch.object(control.webbrowser, "open", return_value=True).start()
         self.startfile = patch.object(control.os, "startfile", create=True).start()
         self.keys = patch.object(control, "_press_key").start()
         patch.object(control, "find_chrome", return_value="chrome.exe").start()
@@ -42,6 +43,9 @@ class ExtrasTests(unittest.TestCase):
         path = os.path.join(self.home, *parts)
         os.makedirs(os.path.join(path, sign))
         return os.path.normpath(path)
+
+    def url(self):
+        return self.browser.call_args.args[0]
 
     def opened(self):
         return self.popen.call_args.args[0]
@@ -137,13 +141,13 @@ class ExtrasTests(unittest.TestCase):
             result = control.handle_command("play Believer on YouTube")
         self.assertIn("Believer", result.message)
         self.assertIn("search_query=Believer", get.call_args.args[0].full_url)
-        self.assertEqual(self.opened()[-1], "https://www.youtube.com/watch?v=abc-DEF_123")
+        self.assertEqual(self.url(), "https://www.youtube.com/watch?v=abc-DEF_123")
 
     def test_youtube_falls_back_to_results(self):
         for outcome in ({"side_effect": OSError("offline")}, {"return_value": io.BytesIO(b"new layout")}):
             with patch.object(control.urllib.request, "urlopen", **outcome):
                 self.assertTrue(control.play_youtube("a & b").ok)
-            self.assertTrue(self.opened()[-1].endswith("search_query=a+%26+b"))
+            self.assertTrue(self.url().endswith("search_query=a+%26+b"))
 
     # Projects
 
@@ -179,8 +183,8 @@ class ExtrasTests(unittest.TestCase):
             self.popen.reset_mock()
             result = control.handle_command(text)
             self.assertTrue(result and result.ok, text)
-            self.assertEqual([c.args[0][-1] for c in self.popen.call_args_list],
-                             ["Code.exe", "https://leetcode.com"])
+            self.assertEqual(self.opened(), ["Code.exe"])
+            self.assertEqual(self.url(), "https://leetcode.com")
             self.keys.assert_called_with(0xAE, times=10)
             self.assertEqual(self.reminders.items[0]["message"],
                              "Your study session is over. Take a break.")

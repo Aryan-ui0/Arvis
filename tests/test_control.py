@@ -14,6 +14,7 @@ import computer_control as control
 class ControlTests(unittest.TestCase):
     def setUp(self):
         self.popen = patch.object(control.subprocess, "Popen").start()
+        self.browser = patch.object(control.webbrowser, "open", return_value=True).start()
         self.run_ = patch.object(control.subprocess, "run").start()
         self.run_.return_value = MagicMock(returncode=0)
         self.startfile = patch.object(control.os, "startfile", create=True).start()
@@ -21,6 +22,9 @@ class ControlTests(unittest.TestCase):
         patch.object(control, "find_chrome", return_value="chrome.exe").start()
         patch.object(control, "find_vscode", return_value="Code.exe").start()
         self.addCleanup(patch.stopall)
+
+    def url(self):
+        return self.browser.call_args.args[0]
 
     def opened(self):
         return self.popen.call_args.args[0]
@@ -46,12 +50,20 @@ class ControlTests(unittest.TestCase):
         for text, url in (
             ("open youtube", "https://www.youtube.com"),
             ("open website youtube", "https://www.youtube.com"),
+            ("open my browser", "https://www.google.com"),
             ("open the YouTube website", "https://www.youtube.com"),
             ("open example.com", "https://example.com"),
             ("open website https://example.com/a?b=1", "https://example.com/a?b=1"),
         ):
             control.handle_command(text)
-            self.assertEqual(self.opened()[-1], url, text)
+            self.assertEqual(self.url(), url, text)
+
+    def test_websites_use_the_default_browser(self):
+        control.handle_command("open youtube")
+        self.browser.assert_called_once()
+        self.popen.assert_not_called()
+        self.browser.return_value = False
+        self.assertFalse(control.handle_command("open youtube").ok)
 
     def test_unsafe_addresses_are_refused(self):
         for site in ("file:///C:/Windows", "javascript:alert(1)", "localhost", "--flag",
@@ -67,7 +79,7 @@ class ControlTests(unittest.TestCase):
             ("search for salt and pepper", "salt+and+pepper"),
         ):
             control.handle_command(text)
-            self.assertTrue(self.opened()[-1].endswith("?q=" + query), text)
+            self.assertTrue(self.url().endswith("?q=" + query), text)
 
     def test_unclear_requests_are_left_to_the_model(self):
         for text in ("google is a good company right", "search for cats and open notepad",
@@ -80,6 +92,7 @@ class ControlTests(unittest.TestCase):
             else:
                 self.assertIsNone(result, text)
         self.popen.assert_not_called()
+        self.browser.assert_not_called()
 
     def test_folders(self):
         self.assertTrue(control.handle_command("open my downloads folder").ok)

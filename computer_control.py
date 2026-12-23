@@ -96,6 +96,7 @@ CLOSEABLE = {
 }
 
 WEBSITES = {
+    "browser": "https://www.google.com",
     "youtube": "https://www.youtube.com",
     "you tube": "https://www.youtube.com",
     "google": "https://www.google.com",
@@ -165,10 +166,7 @@ def find_vscode():
 # ==================================================
 
 def _open_url(url):
-    chrome = find_chrome()
-    if chrome:
-        subprocess.Popen([chrome, "--new-tab", url])
-        return True
+    """Open a web address in the browser set as default in Windows."""
     return webbrowser.open(url, new=2)
 
 
