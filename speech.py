@@ -16,6 +16,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_FOLDER = os.path.join(HERE, "arvis_data", "models", "parakeet-tdt-0.6b-v2")
 
+MODEL_NAME = os.path.basename(MODEL_FOLDER)
+
 NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 SOURCE = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{NAME}.tar.bz2"
 CHECKSUM = "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"
@@ -32,6 +34,39 @@ MELS = 128
 def is_downloaded(folder=MODEL_FOLDER):
     # The folder only gets its final name once everything is in place.
     return all(os.path.isfile(os.path.join(folder, name)) for name in FILES)
+
+
+def choose_folder(chosen, report=print):
+    """Return the model's folder, moving the model there if it is elsewhere."""
+
+    if not chosen.strip():
+        return MODEL_FOLDER
+
+    folder = os.path.join(os.path.abspath(os.path.expanduser(chosen.strip())), MODEL_NAME)
+
+    if os.path.normcase(folder) == os.path.normcase(MODEL_FOLDER):
+        return MODEL_FOLDER
+
+    # Fails here if the drive doesn't exist, rather than filling another one.
+    os.makedirs(os.path.dirname(folder), exist_ok=True)
+
+    if is_downloaded(MODEL_FOLDER):
+
+        if not is_downloaded(folder):
+            report(f"[SPEECH] Moving the speech model to {folder}...")
+            copy = folder + ".unpacking"
+            shutil.rmtree(copy, ignore_errors=True)
+            try:
+                shutil.copytree(MODEL_FOLDER, copy)
+                shutil.rmtree(folder, ignore_errors=True)
+                os.replace(copy, folder)
+            finally:
+                shutil.rmtree(copy, ignore_errors=True)
+
+        # Only now is the old copy no longer needed.
+        shutil.rmtree(MODEL_FOLDER, ignore_errors=True)
+
+    return folder
 
 
 def download(folder=MODEL_FOLDER, report=print):

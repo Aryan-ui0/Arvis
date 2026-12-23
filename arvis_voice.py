@@ -941,7 +941,9 @@ def load_speech():
 
     try:
 
-        if not speech.is_downloaded():
+        folder = speech.choose_folder(SETTINGS["speech_model_folder"])
+
+        if not speech.is_downloaded(folder):
 
             emit_ui_event(
                 "notice",
@@ -949,17 +951,17 @@ def load_speech():
                 "once. Until it's ready I'll use Groq to understand your voice. "
                 "You can keep typing."
             )
-            speech.download()
-            speech_recognizer = speech.SpeechRecognizer()
+            speech.download(folder)
+            speech_recognizer = speech.SpeechRecognizer(folder)
             emit_ui_event(
                 "notice", "My speech model is ready. Your voice now stays on this laptop."
             )
 
         else:
 
-            speech_recognizer = speech.SpeechRecognizer()
+            speech_recognizer = speech.SpeechRecognizer(folder)
 
-        print("[SPEECH] Speech recognition is running on this laptop.")
+        print(f"[SPEECH] Speech recognition is running from {folder}")
 
     except Exception as error:
 
@@ -967,7 +969,8 @@ def load_speech():
         emit_ui_event(
             "notice",
             "I couldn't set up speech recognition on this laptop, so your voice "
-            "goes to Groq for now. I'll try again the next time I start."
+            "goes to Groq for now. The reason is in the terminal. I'll try again "
+            "the next time I start."
         )
 
     finally:
@@ -983,9 +986,9 @@ def start_loading_speech():
     speech_loaded.clear()
     threading.Thread(target=load_speech, daemon=True).start()
 
-    # Loading takes a few seconds. Only a download is worth not waiting for.
-    if speech.is_downloaded():
-        speech_loaded.wait(30)
+    # Loading usually takes a few seconds. Don't hold everything up for a
+    # download or a move to another drive.
+    speech_loaded.wait(10)
 
 
 def transcribe_audio(samples):

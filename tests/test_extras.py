@@ -303,6 +303,33 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(folder)), sorted(speech.FILES))
         self.assertEqual(os.listdir(os.path.dirname(folder)), ["parakeet"])
 
+    def test_speech_model_can_live_on_another_drive(self):
+        import speech
+        old = os.path.join(self.home, "arvis", speech.MODEL_NAME)
+        chosen = os.path.join(self.home, "other drive")
+        quiet = lambda text: None
+        with patch.object(speech, "MODEL_FOLDER", old):
+            self.assertEqual(speech.choose_folder("  ", quiet), old)
+            new = speech.choose_folder(chosen, quiet)
+            self.assertEqual(new, os.path.join(chosen, speech.MODEL_NAME))
+            os.makedirs(old)
+            for name in speech.FILES:
+                with open(os.path.join(old, name), "w") as file:
+                    file.write("model")
+            with patch.object(speech.shutil, "copytree", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    speech.choose_folder(chosen, quiet)
+            self.assertTrue(speech.is_downloaded(old))  # nothing lost
+            speech.choose_folder(chosen, quiet)
+            self.assertTrue(speech.is_downloaded(new))
+            self.assertFalse(os.path.exists(old))
+            self.assertEqual(speech.choose_folder(chosen, quiet), new)
+            self.assertEqual(os.listdir(chosen), [speech.MODEL_NAME])
+            blocked = os.path.join(self.home, "file")
+            open(blocked, "w").close()
+            with self.assertRaises(OSError):
+                speech.choose_folder(os.path.join(blocked, "x"), quiet)
+
     # Clipboard
 
     def test_clipboard(self):

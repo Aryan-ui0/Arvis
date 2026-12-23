@@ -2,6 +2,7 @@
   "wake_word": "local",
   "wake_threshold": 0.2,
   "speech": "local",
+  "speech_model_folder": "",
   "wake_phrases": {
     "wakey wakey": "I'm up, I'm up. What do you need?",
     "daddy's home": "Welcome home. What are we doing?",

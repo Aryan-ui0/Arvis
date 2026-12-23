@@ -53,6 +53,8 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   do this automatically.
 - **Slow or old laptop?** The speech model uses about 1 GB of memory. Set
   `"speech": "cloud"` to use Groq instead, which has a daily limit.
+- **Low on space?** Set `"speech_model_folder": "D:/arvis_models"` to keep the
+  speech model on another drive. ARVIS moves it there the next time it starts.
 - **"What's this error?"** sends one picture of your main screen to Groq. It is
   not saved on the laptop. Close anything private first.
 - **Saved facts** are kept in `arvis_data/memory.json` and sent to Groq with

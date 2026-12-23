@@ -19,6 +19,9 @@ DEFAULTS = {
     # "local" turns speech into text on this laptop. "cloud" uses Groq, which
     # needs less memory but has a daily limit on the free plan.
     "speech": "local",
+    # Where to keep the 660 MB speech model, e.g. "D:/arvis_models". Empty means
+    # inside the ARVIS folder. Use forward slashes in the path.
+    "speech_model_folder": "",
     # More ways to wake ARVIS, and what it answers. They need "speech": "local".
     "wake_phrases": {
         "wakey wakey": "I'm up, I'm up. What do you need?",
