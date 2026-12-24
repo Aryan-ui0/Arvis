@@ -16,7 +16,7 @@ _EXTENDED = {LEFT, RIGHT, HOME, END}
 KEY_EXTENDED, KEY_UP, UNICODE = 0x1, 0x2, 0x4
 MOUSE_DOWN, MOUSE_UP, MOUSE_WHEEL = 0x2, 0x4, 0x800
 WHEEL_STEP = 120
-RESTORE = 9
+MINIMISE, RESTORE = 6, 9
 
 
 class _Key(ctypes.Structure):
@@ -56,8 +56,8 @@ def _user32():
     return ctypes.windll.user32
 
 
-def program(window):
-    """The file name of the program a window belongs to, e.g. "chrome.exe"."""
+def program_path(window):
+    """Where the program a window belongs to is, or ""."""
 
     process = ctypes.c_uint32()
     _user32().GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(process))
@@ -73,7 +73,12 @@ def program(window):
         ctypes.c_void_p(handle), 0, path, ctypes.byref(size)
     )
     kernel32.CloseHandle(ctypes.c_void_p(handle))
-    return path.value.replace("\\", "/").rsplit("/", 1)[-1].lower() if found else ""
+    return path.value if found else ""
+
+
+def program(window):
+    """The file name of the program a window belongs to, e.g. "chrome.exe"."""
+    return program_path(window).replace("\\", "/").rsplit("/", 1)[-1].lower()
 
 
 def title(window):
@@ -92,24 +97,87 @@ def is_minimised(window):
     return bool(_user32().IsIconic(ctypes.c_void_p(window)))
 
 
-def find_window(programs):
-    """Return the most recently used window of these programs, or None."""
+def list_windows():
+    """Every window with a title, from front to back."""
 
     found = []
-    kind = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    callback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
         ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
     )
 
     def check(window, _):
-        # Windows lists them from front to back.
-        if _user32().IsWindowVisible(ctypes.c_void_p(window)) and title(window) \
-                and program(window) in programs:
+        if _user32().IsWindowVisible(ctypes.c_void_p(window)) and title(window):
             found.append(window)
         return 1
 
-    _user32().EnumWindows(kind(check), None)
+    _user32().EnumWindows(callback(check), None)
+    return found
+
+
+def find_window(programs):
+    """Return the most recently used window of these programs, or None."""
+
+    found = [window for window in list_windows() if program(window) in programs]
     found.sort(key=is_minimised)  # open windows first, otherwise in order
     return found[0] if found else None
+
+
+def kind(window):
+    """What Windows calls this sort of window."""
+    text = ctypes.create_unicode_buffer(100)
+    _user32().GetClassNameW(ctypes.c_void_p(window), text, 100)
+    return text.value
+
+
+def is_cloaked(window):
+    """Whether Windows hides it, although it says it is visible."""
+    hidden = ctypes.c_int(0)
+    try:
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            ctypes.c_void_p(window), 14, ctypes.byref(hidden), 4)
+    except (OSError, AttributeError):
+        return False
+    return bool(hidden.value)
+
+
+def is_open(window):
+    return bool(_user32().IsWindowVisible(ctypes.c_void_p(window)))
+
+
+def process_of(window):
+    process = ctypes.c_uint32()
+    _user32().GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(process))
+    return process.value
+
+
+def ask_to_close(window):
+    """The same as clicking its cross, so the app can still offer to save."""
+    _user32().PostMessageW(ctypes.c_void_p(window), 0x10, None, None)
+
+
+def description(path):
+    """What a program calls itself, e.g. "Brave Browser" for brave.exe."""
+    version = ctypes.windll.version
+    size = version.GetFileVersionInfoSizeW(path, None)
+    if not size:
+        return ""
+    data = ctypes.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(path, 0, size, data):
+        return ""
+
+    def read(what):
+        place, length = ctypes.c_void_p(), ctypes.c_uint32()
+        if not version.VerQueryValueW(data, what, ctypes.byref(place), ctypes.byref(length)) \
+                or not length.value:
+            return None
+        return place.value, length.value
+
+    language = read("\\VarFileInfo\\Translation")
+    if not language:
+        return ""
+    first, second = (ctypes.c_uint16 * 2).from_address(language[0])
+    text = read(f"\\StringFileInfo\\{first:04x}{second:04x}\\FileDescription")
+    return ctypes.wstring_at(text[0]) if text else ""
 
 
 def wait(check, seconds):
@@ -135,6 +203,12 @@ def bring_to_front(window, programs):
         user32.keybd_event(ALT, 0, 0, 0)
         user32.SetForegroundWindow(ctypes.c_void_p(window))
         user32.keybd_event(ALT, 0, KEY_UP, 0)
+    if wait(lambda: in_front(programs), 1):
+        return
+    # Windows sometimes refuses, but always allows a window that is being restored.
+    user32.ShowWindow(ctypes.c_void_p(window), MINIMISE)
+    user32.ShowWindow(ctypes.c_void_p(window), RESTORE)
+    user32.SetForegroundWindow(ctypes.c_void_p(window))
     if not wait(lambda: in_front(programs), 2):
         raise NotInFront
 

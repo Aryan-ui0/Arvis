@@ -27,6 +27,7 @@ except ImportError:
 from arvis.control import apps
 from arvis.control import browser
 from arvis.control import laptop
+from arvis.control import open_windows
 from arvis.storage import memory as memory_tools
 from arvis.storage import reminders as reminder_tools
 from arvis.control import spotify
@@ -92,9 +93,9 @@ APP_ALIASES = {
     "ms paint": "paint",
 }
 
-# Terminals and File Explorer are left out on purpose: closing them could
-# shut down ARVIS itself or the Windows desktop.
-CLOSEABLE = {
+# The program behind each name, for finding its windows. Any other app is found
+# by its own name.
+PROGRAMS = {
     "chrome": "chrome.exe",
     "vs code": "Code.exe",
     "notepad": "notepad.exe",
@@ -105,6 +106,7 @@ CLOSEABLE = {
     "excel": "EXCEL.EXE",
     "powerpoint": "POWERPNT.EXE",
     "spotify": "Spotify.exe",
+    "file explorer": "explorer.exe",
 }
 
 WEBSITES = {
@@ -194,11 +196,30 @@ def _app_name(name):
     return APP_ALIASES.get(name, name)
 
 
-def open_application(name):
+def _windows_of(name, real=""):
+    try:
+        return open_windows.find(name, PROGRAMS.get(name, ""), real)
+    except (AttributeError, OSError) as error:  # not on Windows, or not allowed
+        print(f"\n[WINDOWS] {error!r}")
+        return []
+
+
+def open_application(name, new_window=False):
+    """Go to the app if it is already open. Otherwise start it."""
+
     name = _app_name(name)
+    found = None if name in APPLICATIONS else apps.find(name)
+
+    windows = [] if new_window is True else _windows_of(name, found[0] if found else "")
+    if windows:
+        label = found[0] if found else name
+        if open_windows.show(windows[0]):
+            return ActionResult(True, f"Here's {label}.")
+        return ActionResult(
+            False, f"{label} is already open, but Windows wouldn't let me bring it to the front."
+        )
 
     if name not in APPLICATIONS:
-        found = apps.find(name)
         if not found:
             return ActionResult(False, f"I couldn't find an app called {name} in your Start menu.")
         try:
@@ -232,31 +253,31 @@ def open_application(name):
 def close_application(name, confirmed=False):
     name = _app_name(name)
 
-    if name not in CLOSEABLE:
-        return ActionResult(False, f"I'm not set up to close {name}.")
+    if open_windows.is_terminal(name):
+        return ActionResult(False, f"I don't close {name}, because I may be running in it.")
+
+    found = None if name in PROGRAMS else apps.find(name)
+    label = found[0] if found else name
+    windows = _windows_of(name, found[0] if found else "")
+
+    if not windows:
+        return ActionResult(False, f"{label} isn't open.")
 
     if not confirmed:
+        what = f"every {label} window" if len(windows) > 1 else label
+        warning = " I'm running inside it, so that closes me too." \
+            if open_windows.contains_arvis(windows) else ""
         return ActionResult(
-            False,
-            f"That closes every {name} window. Say yes to confirm.",
+            False, f"That closes {what}.{warning} Say yes to confirm.",
             needs_confirmation=True
         )
 
-    # No /F: the app is asked to close, so it can still offer to save work.
-    done = subprocess.run(
-        ["taskkill", "/IM", CLOSEABLE[name]],
-        capture_output=True,
-        timeout=10,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if open_windows.close(windows):
+        return ActionResult(True, f"Closed {label}.")
+    return ActionResult(
+        True, f"I've asked {label} to close, but it's still open. "
+        "It may be asking you to save something."
     )
-
-    if done.returncode == 0:
-        return ActionResult(
-            True, f"I've asked {name} to close. It may ask you to save first."
-        )
-    if done.returncode == 128:
-        return ActionResult(False, f"{name} isn't running.")
-    return ActionResult(False, f"Windows wouldn't let me close {name}.")
 
 
 def resolve_website(site):
@@ -1267,12 +1288,15 @@ def _tool(name, description, properties=None, required=()):
 
 
 TOOLS = [
-    _tool("open_application", "Open any app installed on the user's laptop.",
-          {"name": {"type": "string", "description": "e.g. 'Discord' or 'VS Code'"}},
+    _tool("open_application",
+          "Open any app installed on the user's laptop, or go to it if it is open.",
+          {"name": {"type": "string", "description": "e.g. 'Discord' or 'VS Code'"},
+           "new_window": {"type": "boolean",
+                          "description": "True only if they ask for another window"}},
           ["name"]),
     _tool("close_application",
-          "Close an app. The user is asked to confirm before it happens.",
-          {"name": {"type": "string", "enum": list(CLOSEABLE)}}, ["name"]),
+          "Close any open app. The user is asked to confirm before it happens.",
+          {"name": {"type": "string"}}, ["name"]),
     _tool("open_website", "Open a website in the browser.",
           {"site": {"type": "string",
                     "description": "A domain or full address, e.g. youtube.com"}},
@@ -1961,6 +1985,15 @@ def handle_command(text):
     )
     if match:
         target = match.group(1)
+        another = re.fullmatch(
+            r"(?:(?:a|an)\s+)?(?:new|another)\s+(.+?)(?:\s+window)?"
+            r"|(.+?)\s+(?:in\s+)?(?:a\s+)?new\s+window", target
+        )
+        if another:
+            app = another.group(1) or another.group(2)
+            if _app_name(app) in APPLICATIONS or apps.find(app, sure=True):
+                return execute_action("open_application", {"name": app, "new_window": True})
+            return None
         site = re.sub(r"^website\s+", "", target)
         target = re.sub(r"\s+(?:app|folder|website)$", "", target)
         if _app_name(target) in APPLICATIONS:
@@ -1977,8 +2010,13 @@ def handle_command(text):
 
     match = re.fullmatch(r"(?:close|quit|exit)\s+(?:the\s+|my\s+)?(.+?)(?:\s+app)?", lowered)
     if match:
-        if _app_name(match.group(1)) in CLOSEABLE:
-            return execute_action("close_application", {"name": match.group(1)})
+        name = _app_name(re.sub(
+            r"^(?:all\s+)?(?:the\s+|my\s+)?|\s+(?:windows?|completely)$", "", match.group(1)))
+        if _SECOND_REQUEST.search(lowered) or len(name.split()) > 4:
+            return None
+        if name in PROGRAMS or open_windows.is_terminal(name) or _windows_of(name) \
+                or apps.find(name, sure=True):
+            return execute_action("close_application", {"name": name})
         return None
 
     match = re.fullmatch(

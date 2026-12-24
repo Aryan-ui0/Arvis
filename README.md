@@ -17,7 +17,10 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
   match?", "what are the top news stories today?"
 - "What's the weather?" (set your city in Settings) or "weather in Delhi"
 - Open any app in your Start menu, websites and folders, and search Google or YouTube
-- Close apps, but only after you say yes
+- "Open Brave" goes to its window if it is already open, also when minimised.
+  "Open a new Brave window" opens another
+- Close any app, but only after you say yes. Terminals stay open, because ARVIS
+  may be running in one
 - "Volume 50", "turn it down a bit", "brightness 70", "next song"
 - "What time is it?", "how much battery do I have?"
 - "Minimise the window", "show desktop", "lock my laptop"

@@ -124,6 +124,11 @@ class AssistantTests(unittest.TestCase):
         self.run_.return_value = MagicMock(returncode=0)
         patch.object(control.os, "startfile", create=True).start()
         patch.object(control, "find_chrome", return_value="chrome.exe").start()
+        patch.object(control.open_windows, "find", side_effect=lambda name, *_: (
+            self.chrome if name == "chrome" else [])).start()
+        self.chrome = [7]  # its open windows
+        patch.object(control.open_windows, "show", return_value=True).start()
+        self.close = patch.object(control.open_windows, "close", return_value=True).start()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.reminders = Reminders(os.path.join(folder.name, "data", "reminders.json"))
@@ -146,11 +151,11 @@ class AssistantTests(unittest.TestCase):
         return [value for event, value in self.events if event == who]
 
     def closed(self):
-        """Apps ARVIS tried to close (other libraries use subprocess too)."""
-        commands = [c.args[0] for c in self.run_.call_args_list if c.args]
-        return [c[-1] for c in commands if c[0] == "taskkill"]
+        """Windows ARVIS closed."""
+        return [window for done in self.close.call_args_list for window in done.args[0]]
 
     def test_command_result_is_not_sent_as_the_user(self):
+        self.chrome = []
         voice.handle_input("open chrome")
         self.assertEqual(self.said("user"), ["open chrome"])
         self.assertEqual(self.said(), ["Opened chrome."])
@@ -189,7 +194,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.closed(), [])
         self.assertIn("Say yes", self.said()[-1])
         voice.handle_input("Yes.")
-        self.assertEqual(self.closed(), ["chrome.exe"])
+        self.assertEqual(self.closed(), [7])
 
     def test_anything_but_yes_cancels(self):
         for answer in ("No, don't.", "what time is it"):
@@ -459,6 +464,7 @@ class AssistantTests(unittest.TestCase):
         return sent, say
 
     def test_wake_word_with_a_command(self):
+        self.chrome = []
         _, say = self.wake("Hey, Jarvis, open Chrome.")
         self.assertTrue(voice.active)
         self.assertEqual(say.call_args.args[0], "Opened chrome.")
@@ -481,6 +487,7 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(self.events[-1], ("state", "DEAFENED"))
 
     def test_misheard_name_is_accepted_when_the_laptop_is_sure(self):
+        self.chrome = []
         for text, after, reply in (("Page R this open Chrome.", "Open Chrome.", "Opened chrome."),
                                    ("Page R this. What's up?", "", "What do you need")):
             sent, say = self.wake(text, score=0.95, after=after)

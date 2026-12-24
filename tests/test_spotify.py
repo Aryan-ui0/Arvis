@@ -47,6 +47,9 @@ class FakeWindows:
     def keybd_event(self, *_):
         pass
 
+    def ShowWindow(self, window, how):
+        pass
+
     def SetForegroundWindow(self, window):
         if self.can_focus:
             self.front = window.value
