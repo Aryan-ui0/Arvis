@@ -26,6 +26,7 @@ except ImportError:
 
 from arvis.control import apps
 from arvis.control import browser
+from arvis.control import dictation
 from arvis.control import laptop
 from arvis.control import open_windows
 from arvis.storage import memory as memory_tools
@@ -202,6 +203,12 @@ def _windows_of(name, real=""):
     except (AttributeError, OSError) as error:  # not on Windows, or not allowed
         print(f"\n[WINDOWS] {error!r}")
         return []
+
+
+def is_app(name):
+    """Whether this is surely the name of an app."""
+    name = _app_name(name)
+    return name in APPLICATIONS or apps.find(name, sure=True) is not None
 
 
 def open_application(name, new_window=False):
@@ -483,7 +490,8 @@ def list_abilities():
         True, "I can open and close apps, websites, folders and projects. I can play music, "
         "change the volume and brightness, set timers and reminders, take screenshots, and "
         "tell you the weather or the news. In your browser I can click, scroll, type and "
-        "switch tabs. I can also look at your screen, explain what you copied, remember "
+        "switch tabs. Say write this down, and I'll type what you say in any app. "
+        "I can also look at your screen, explain what you copied, remember "
         "things, and follow your hand with the camera. Or just ask me anything."
     )
 
@@ -785,6 +793,15 @@ def type_in_page(text):
         browser.type_text(text)
     except browser.NothingFound:
         return ActionResult(False, "Click a text box first, then tell me what to type.")
+    return ActionResult(True, "Typed it.")
+
+
+def type_here(text):
+    """Type into the app the user is in. The model can't do this."""
+    try:
+        dictation.type_once(text)
+    except dictation.Wait as reason:
+        return ActionResult(False, f"{reason}.")
     return ActionResult(True, "Typed it.")
 
 
@@ -1256,6 +1273,7 @@ ACTIONS = {
     "close_tab": close_tab,
     "close_tabs": close_tabs,
     "press_enter": press_enter,
+    "type_here": type_here,
     "hand_control": hand_control,
     "camera_off": camera_off,
     "finger_mouse": finger_mouse,
@@ -1379,7 +1397,7 @@ TOOLS = [
 ]
 
 # The model may not use these, even if it asks. Only the user's own words can.
-USER_ONLY = {"press_enter", "hand_control", "finger_mouse", "laptop_power"}
+USER_ONLY = {"press_enter", "type_here", "hand_control", "finger_mouse", "laptop_power"}
 
 if SETTINGS["browser_control"]:
     TOOLS += [
@@ -1755,7 +1773,9 @@ def _browser_command(command, lowered):
     match = re.fullmatch(r"type(?: in)? (.+)", command, re.IGNORECASE)
     if match and not _SECOND_REQUEST.search(command) \
             and not re.search(r"\b(?:press|hit|enter)\b", lowered):
-        return execute_action("type_in_page", {"text": match.group(1)})
+        return execute_action(
+            "type_here" if dictation.another_app_in_front() else "type_in_page",
+            {"text": match.group(1)})
 
     return None
 

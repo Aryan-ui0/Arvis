@@ -602,6 +602,7 @@ class MainWindow(QMainWindow):
             "MIC OFF": "I can't hear you. You can still type.",
             "TEXT ONLY": "No microphone or speaker. Type to me instead.",
             "LISTENING": "Go ahead. Click the orb to send me to sleep.",
+            "TYPING": "Typing what you say. Click the orb to stop.",
             "THINKING": "Working on it...",
             "SPEAKING": "Click the orb or talk over me to stop",
         }.get(self.state, ""))
@@ -615,7 +616,7 @@ class MainWindow(QMainWindow):
             self.stop_assistant()
         elif self.state == "MIC OFF":
             self.toggle_microphone()
-        elif self.state in ("DEAFENED", "LISTENING"):
+        elif self.state in ("DEAFENED", "LISTENING", "TYPING"):
             self.wake_requested.emit()
 
     def toggle_microphone(self):

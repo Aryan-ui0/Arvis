@@ -40,6 +40,12 @@ BUTTON, CHECKBOX, COMBOBOX, EDIT, LINK, MENU_ITEM, RADIO, TAB, TEXT, DOCUMENT = 
 CLICKABLE = (BUTTON, CHECKBOX, COMBOBOX, EDIT, LINK, MENU_ITEM, RADIO, TAB)
 BOXES = (EDIT, COMBOBOX)
 
+# Typing letters while one of these is selected would press shortcuts: buttons,
+# links, lists, menus, tabs, trees and tables.
+NOT_FOR_TEXT = {50000, 50002, 50005, 50006, 50007, 50008, 50009, 50010, 50011, 50012, 50013,
+                50014, 50015, 50018, 50019, 50021, 50023, 50024, 50028, 50029, 50031, 50035,
+                50036, 50037}
+
 LOAD_SECONDS = 4        # after opening a page
 REACT_SECONDS = 1.5     # after a click
 NUMBERS_SECONDS = 60    # how long the number labels stay
@@ -496,6 +502,30 @@ def _check_box():
         raise NothingFound
     if focused.CurrentIsPassword:
         raise PasswordBox
+
+
+@_in_worker
+def typing_place(program):
+    """What is selected in the app in front: "box", "password", "no" or "unknown"."""
+    try:
+        focused = _load().GetFocusedElement()
+        kind = focused.CurrentControlType if focused else None
+        password = bool(focused.CurrentIsPassword) if focused else False
+    except Exception as error:  # Windows can't tell, which happens in many ways
+        print(f"\n[TYPING] {error!r}")
+        kind, password = None, False
+
+    if password:
+        return "password"
+    if kind in BOXES:
+        return "box"
+    # On a web page, or in a folder, every letter can be a shortcut.
+    if program in BROWSERS or program == "explorer.exe":
+        return "no"
+    # A cell in Excel is part of a table, but made for typing.
+    if kind in NOT_FOR_TEXT and program != "excel.exe":
+        return "no"
+    return "unknown"
 
 
 @_in_worker

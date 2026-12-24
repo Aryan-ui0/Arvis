@@ -15,7 +15,7 @@ from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
 from arvis.vision import hand_control
-from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PointerRing, PracticeDialog
+from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PointerRing, PracticeDialog, TypingLabel
 
 
 class UIEventBridge(QObject):
@@ -174,6 +174,8 @@ def main():
     lessons = PracticeDialog(window)
     lessons.rejected.connect(arvis_voice.cancel_practice)
 
+    typing_label = TypingLabel()
+
     def show_practice(step):
         if step.get("closed"):
             lessons.hide()  # unlike closing it, this doesn't cancel anything
@@ -188,6 +190,7 @@ def main():
             window.set_state(value)
             statuses = {
                 "LISTENING": "ARVIS CORE  /  VOICE ENGINE ONLINE",
+                "TYPING": "ARVIS CORE  /  TYPING FOR YOU",
                 "THINKING": "ARVIS CORE  /  PROCESSING",
                 "SPEAKING": "ARVIS CORE  /  SPEAKING",
                 "STANDBY": "ARVIS CORE  /  STANDBY",
@@ -202,6 +205,9 @@ def main():
             window.add_arvis_reply(value)
         elif event == "practice":
             show_practice(json.loads(value))
+        elif event == "typing":
+            status = json.loads(value)
+            typing_label.show_status(status["on"], status["problem"])
         elif event == "stranger":
             window.footer_status.setText("ARVIS CORE  /  HEARD ANOTHER VOICE")
         elif event == "attention":

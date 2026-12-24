@@ -70,6 +70,25 @@ start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
 with Windows" on again. Started this way there is no terminal, so messages,
 including what you said, go to `arvis_data/arvis.log` until the next start.
 
+## Typing by voice
+
+Click where the text should go, in any app, and say "write this down" or "start
+typing". ARVIS types what you say until you say "stop typing". A label at the top
+of the screen shows that it is on. "Start typing in Notepad" opens the app first.
+
+| Say this on its own | What happens |
+|---|---|
+| "New line", "new paragraph" | Starts one. Also works inside a sentence |
+| "Scratch that" | Removes the last sentence |
+| "Send it" or "press enter" | Presses Enter |
+| "Hey Jarvis, ..." | Asks ARVIS something without typing it |
+| "Type here" | Carries on in the app that is in front now |
+| "Stop typing" | Finishes. So do clicking the orb and 90 quiet seconds |
+
+If you switch to another app, your words wait until you go back. ARVIS doesn't
+type into password boxes or terminals. "Type good morning" types just that. What
+you say isn't sent online or kept in the conversation, unless you use cloud speech.
+
 ## Whispering
 
 ARVIS hears quiet voices and whispers, also "Hey Jarvis". The first start

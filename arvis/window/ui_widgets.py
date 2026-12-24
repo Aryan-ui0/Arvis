@@ -1,5 +1,6 @@
 """The drawn and reusable pieces of the ARVIS window."""
 
+import html
 import math
 from collections import deque
 
@@ -19,6 +20,7 @@ STATE_COLORS = {
     "LISTENING": CYAN,
     "THINKING": VIOLET,
     "SPEAKING": GREEN,
+    "TYPING": AMBER,
     "TEXT ONLY": AMBER,
     "MIC OFF": SLATE,
     "STANDBY": SLATE,
@@ -61,7 +63,7 @@ class Orb(QWidget):
         if not self.isVisible() or self.window().isMinimized():
             return
         microphone, voice = self.level_source()
-        target = {"SPEAKING": voice, "LISTENING": microphone,
+        target = {"SPEAKING": voice, "LISTENING": microphone, "TYPING": microphone,
                   "DEAFENED": microphone * 0.5}.get(self.state, 0.0)
         # Quiet speech should still be visible.
         target = min(1.0, target) ** 0.5
@@ -453,6 +455,37 @@ class PointerRing(QWidget):
         p.setPen(QPen(QColor(CYAN), 2.5))
         p.drawEllipse(middle, radius, radius)
         p.end()
+
+
+class TypingLabel(QWidget):
+    """Shows on top of everything that ARVIS is typing what it hears."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 9, 18, 9)
+        self.text = QLabel()
+        self.text.setStyleSheet("color: #d8fbff; font-size: 13px; font-weight: 600;")
+        layout.addWidget(self.text)
+
+    def show_status(self, on, problem=""):
+        if not on:
+            self.hide()
+            return
+        color = AMBER if problem else GREEN
+        text = problem or "Typing what you say. Say \"stop typing\" to finish"
+        self.text.setText(f"<span style='color:{color}'>\u25cf</span>&nbsp; {html.escape(text)}")
+        self.adjustSize()
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 14)
+        self.show()
+
+    paintEvent = HandPreview.paintEvent
 
 
 class NumberLabels(QWidget):

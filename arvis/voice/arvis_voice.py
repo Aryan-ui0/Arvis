@@ -26,8 +26,9 @@ from pywebrtc_audio import AudioProcessor
 
 from arvis.control.computer_control import (
     ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, USER_ONLY, clean_phrase,
-    execute_action, handle_command
+    execute_action, handle_command, is_app
 )
+from arvis.control import dictation
 from arvis.voice.wakephrases import PhraseListener, match_phrase
 from arvis.voice.wakeword import WakeWordDetector
 from arvis.voice import offline_voice
@@ -94,6 +95,9 @@ MODEL = "openai/gpt-oss-120b"
 BACKUP_VOICE = "en-GB-RyanNeural"
 
 MAX_UTTERANCE_SECONDS = 15
+# People talk for longer when ARVIS types for them.
+MAX_DICTATION_SECONDS = 30
+DICTATION_QUIET_SECONDS = 90
 MAX_TOOL_ROUNDS = 4
 HISTORY_TURNS = 10
 CONFIRM_SECONDS = 30
@@ -169,6 +173,9 @@ def toggle_awake():
 
     def toggle():
         global active, last_activity
+        if typing:
+            stop_typing()
+            return
         clear_queue(audio_queue)
         reset_wake_word()
         active = not active
@@ -223,6 +230,8 @@ def emit_idle_state():
         emit_ui_event("state", "TEXT ONLY")
     elif not microphone_enabled.is_set():
         emit_ui_event("state", "MIC OFF")
+    elif typing:
+        emit_ui_event("state", "TYPING")
     elif active:
         emit_ui_event("state", "LISTENING")
     else:
@@ -1317,7 +1326,9 @@ def get_utterance(source=audio_queue, lead=()):
     for frame in frames:
         speech_frames += is_speech(frame)
 
-    while len(frames) < MAX_UTTERANCE_SECONDS * 100:
+    longest = MAX_DICTATION_SECONDS if typing else MAX_UTTERANCE_SECONDS
+
+    while len(frames) < longest * 100:
 
         # Typed messages should not have to wait for the microphone.
         if (shutdown_event.is_set() or not typed_command_queue.empty()
@@ -1486,6 +1497,141 @@ def listen():
         return ""
 
     return transcribe_audio(samples)
+
+
+# ==================================================
+# TYPING WHAT THE USER SAYS
+# ==================================================
+
+typing = None           # set while ARVIS types what it hears
+typing_problem = ""
+typing_until = 0.0
+
+
+def show_typing(problem=""):
+    """The little label on the screen, because the window is often hidden."""
+
+    global typing_problem
+
+    typing_problem = problem
+    emit_ui_event("typing", json.dumps({
+        "on": typing is not None, "problem": problem
+    }))
+
+
+def start_typing(app="", words=""):
+
+    global typing, typing_until, active
+
+    if not words and not audio_available:
+        say("I need a microphone to type what you say.")
+        return
+
+    if app:
+        result = execute_action("open_application", {"name": app})
+        if not result.ok:
+            say(result.message)
+            return
+
+    active = True
+    if not words:
+        say("Go ahead. Say stop typing when you're done.")
+
+    typing = dictation.Dictation()
+    typing_until = time.monotonic() + DICTATION_QUIET_SECONDS
+    show_typing()
+    emit_idle_state()
+
+    if words:
+        write_down(words)
+
+
+def stop_typing(message="Okay, I stopped typing."):
+
+    global typing
+
+    left, typing = typing.unwritten() if typing else "", None
+    show_typing()
+    if left:
+        message += f" This part isn't typed yet: {left}"
+    # Not out loud: the user is busy writing.
+    emit_ui_event("assistant", message)
+    emit_idle_state()
+
+
+def write_down(text):
+
+    global typing_until
+
+    typing_until = time.monotonic() + DICTATION_QUIET_SECONDS
+
+    # "Hey Jarvis, what time is it" is for ARVIS, not for the page.
+    match = WAKE_WORD.match(text.strip())
+    if match:
+        request = text.strip()[match.end():].strip(" ,.!?")
+        if request and not dictation.STOP.fullmatch(request.lower()):
+            handle_input(request)
+            if typing:
+                emit_idle_state()
+            return
+        text = request or text
+
+    go_on, problem = typing.hear(text)
+    if not go_on:
+        stop_typing()
+    elif problem != typing_problem:
+        show_typing(problem)
+
+
+def keep_typing():
+    """One round of listening while ARVIS types."""
+
+    global last_activity
+
+    last_activity = time.monotonic()
+
+    if not active:
+        stop_typing()
+        return
+
+    # The user may have clicked the right place by now.
+    if typing.waiting:
+        problem = typing.carry_on()
+        if problem != typing_problem:
+            show_typing(problem)
+
+    text = listen()
+
+    if text and typing and microphone_enabled.is_set():
+        write_down(text)
+    elif typing and time.monotonic() > typing_until:
+        stop_typing("I stopped typing, because I didn't hear anything for a while.")
+
+
+def handle_typing_command(text, phrase):
+    """Returns whether this was about typing what the user says."""
+
+    if typing and dictation.STOP.fullmatch(phrase):
+        stop_typing()
+        return True
+
+    match = dictation.START_WITH_WORDS.fullmatch(text)
+    if match:
+        start_typing(words=match.group("words"))
+        return True
+
+    match = dictation.START.fullmatch(clean_phrase(text))
+    if not match:
+        return False
+    app = re.sub(r"^(?:the|my)\s+|\s+(?:app|window)$", "", match.group("app") or "",
+                 flags=re.IGNORECASE)
+    if re.fullmatch(r"(?:this|that|it|there|here|(?:text )?box|this .+)", app, re.IGNORECASE):
+        app = ""
+    # "Write this in Hindi" is for the model.
+    if app and not is_app(app):
+        return False
+    start_typing(app)
+    return True
 
 
 # ==================================================
@@ -1993,6 +2139,9 @@ def handle_input(text, typed=False):
         say("Okay, I'll leave it alone.", question=text)
         return
 
+    if handle_typing_command(text, phrase):
+        return
+
     if QUIET.fullmatch(phrase):
         emit_ui_event("assistant", "Okay.")
         emit_idle_state()
@@ -2092,6 +2241,10 @@ def run_once():
 
     if practice:
         practise()
+        return
+
+    if typing:
+        keep_typing()
         return
 
     if not active and SETTINGS["wake_word"] != "cloud":
