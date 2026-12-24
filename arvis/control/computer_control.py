@@ -741,6 +741,18 @@ stop_talking = None
 def _gesture(name, amount):
     """Everything a hand can do. Returns what to show on the screen."""
 
+    if name in ("move", "click"):
+        browser.win.point(*amount)
+        if name == "move":
+            return None
+        browser.win.click_here()
+        browser.hide_numbers()
+        return "Click!"
+
+    if name == "scroll" and hands.mouse:
+        browser.win.roll_here(amount)
+        return "Scrolling up" if amount > 0 else "Scrolling down"
+
     if name == "scroll":
         win = browser.win
         if win.own_window_in_front():
@@ -788,6 +800,7 @@ def hand_control(on=None):
     if on is None:
         on = not hands.is_on()
     if not on:
+        hands.mouse = False
         if hands.turn_off():
             return ActionResult(True, "Hand control is off, and so is the camera.")
         return ActionResult(False, "The camera is still closing. Give it a few seconds.")
@@ -812,6 +825,28 @@ def hand_control(on=None):
     return ActionResult(
         True, "The camera is on. One finger scrolls up, two fingers scroll down, "
         "and an open palm pauses."
+    )
+
+
+def finger_mouse(on=None):
+    """Let the fingertip move the pointer. Turning it off keeps the gestures."""
+
+    if on is None:
+        on = not hands.is_pointing()
+    if not on:
+        hands.mouse = False
+        if hands.is_on():
+            return ActionResult(True, "Finger mouse is off. The usual hand gestures are back.")
+        return ActionResult(True, "Finger mouse is off.")
+
+    hands.mouse = True
+    result = hand_control(True)
+    if not result.ok:
+        hands.mouse = False
+        return result
+    return ActionResult(
+        True, "Point with one finger to move the pointer, and touch it with your "
+        "thumb to click."
     )
 
 
@@ -1086,6 +1121,7 @@ ACTIONS = {
     "press_enter": press_enter,
     "hand_control": hand_control,
     "camera_off": camera_off,
+    "finger_mouse": finger_mouse,
     "open_project": open_project,
     "set_reminder": set_reminder,
     "list_reminders": list_reminders,
@@ -1193,7 +1229,7 @@ TOOLS = [
 ]
 
 # The model may not use these, even if it asks. Only the user's own words can.
-USER_ONLY = {"press_enter", "hand_control"}
+USER_ONLY = {"press_enter", "hand_control", "finger_mouse"}
 
 if SETTINGS["browser_control"]:
     TOOLS += [
@@ -1482,6 +1518,18 @@ def _hand_command(lowered):
 
     if len(lowered.split()) > 9 or _SECOND_REQUEST.search(lowered):
         return None
+
+    match = re.fullmatch(
+        r"(?:(?:okay|ok|so|hey) )?"
+        r"(?:(turn on|switch on|start|enable|turn off|turn of|switch off|stop|close|disable) )?"
+        r"(?:the |my )?(?:(?:finger|hand|air|virtual) (?:mouse|pointer|cursor)|mouse)"
+        r"(?: (?:mode|control))?(?: (on|off))?(?: now)?", lowered
+    )
+    if match and lowered not in ("mouse", "the mouse", "my mouse"):
+        choice = match.group(2) or match.group(1)
+        return execute_action("finger_mouse", {
+            "on": choice in ("on", "turn on", "switch on", "start", "enable")
+            if choice else None})
 
     # The camera must be easy to turn off, so while it is on, anything that
     # sounds like it will do. "Hand" is often heard as "and" or "hang".

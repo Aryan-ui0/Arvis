@@ -262,17 +262,26 @@ class MainWindow(QMainWindow):
         view = CameraView(300)
         box.addWidget(view, 1)
         box.addWidget(self.camera_text)
-        tips = self._hint("1 finger: up  \u00b7  2: down  \u00b7  3: next tab\n"
-                          "Palm: pause  \u00b7  pinch: volume  \u00b7  fist: quiet")
-        tips.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        box.addWidget(tips)
+        self.camera_tips = self._hint(self.GESTURE_TIPS)
+        self.camera_tips.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(self.camera_tips)
+        self.mouse_button = self._button(
+            "Finger mouse", "chip", lambda: self.send_text("finger mouse"))
+        box.addWidget(self.mouse_button)
         self.camera_panel.setFixedWidth(340)
         self.camera_panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
         self.camera_panel.hide()
         return self.camera_panel
 
-    def show_camera(self, text):
+    GESTURE_TIPS = ("1 finger: up  \u00b7  2: down  \u00b7  3: next tab\n"
+                    "Palm: pause  \u00b7  pinch: volume  \u00b7  fist: quiet")
+    MOUSE_TIPS = ("Point: move  \u00b7  touch with thumb: click\n"
+                  "2 fingers: down  \u00b7  3: up  \u00b7  fist: quiet")
+
+    def show_camera(self, text, mouse=False):
         """Show what the camera sees and understood. Empty when it is off."""
+        self.camera_tips.setText(self.MOUSE_TIPS if mouse else self.GESTURE_TIPS)
+        self.mouse_button.setText("Back to gestures" if mouse else "Finger mouse")
         self.camera_text.setText(text)
         self.camera_panel.setVisible(bool(text))
 

@@ -23,6 +23,7 @@ from arvis import downloads
 from arvis.control import computer_control as control
 from arvis.vision import hand_control, hand_tracker
 from arvis.vision.gestures import Gestures, shape_of
+from arvis.vision.pointer import Pointer
 
 WIDTH = 640
 
@@ -143,6 +144,119 @@ class GestureTests(unittest.TestCase):
         # One wrong picture changes nothing.
         self.show(0.07, "palm")
         self.assertEqual(self.show(1, "fist"), {})
+
+
+def pointing(x, y, closed=0.0, palm=80):
+    """A hand with its fingertip at x, y. closed goes from 0 to 1, a pinch.
+
+    As in real life, the fingertip comes down to meet the thumb.
+    """
+    points = hand("one", palm=palm)
+    tip, thumb = points[8].copy(), points[4] + (-0.5 * palm, 0.1 * palm)
+    meet = tip * 0.7 + thumb * 0.3
+    points[8] = tip + (meet - tip) * closed
+    points[7] = points[7] + (meet - tip) * closed * 0.6
+    points[4] = thumb + (meet - thumb) * closed
+    return points + (np.array([x, y]) - tip)
+
+
+class PointerTests(unittest.TestCase):
+
+    def setUp(self):
+        self.pointer, self.now, self.done = Pointer(), 50.0, []
+        self.noise = np.random.default_rng(3)
+
+    def show(self, seconds, start=(320, 200), end=None, closed=(0, 0), points=True, shape=None):
+        count = max(1, round(seconds * 25))
+        end, done = end or start, []
+        for i in range(count):
+            self.now += 1 / 25
+            part = (i + 1) / count
+            x, y = (a + (b - a) * part for a, b in zip(start, end))
+            seen = None
+            if points:
+                seen = hand(shape, x=x, y=y + 100) if shape else pointing(
+                    x, y, closed[0] + (closed[1] - closed[0]) * part)
+                seen = seen + self.noise.normal(0, 0.4, (21, 2))
+            done += self.pointer.update(seen, (640, 480), self.now)
+        self.done += done
+        return done
+
+    def click_at(self, spot):
+        self.show(0.16, spot, closed=(0, 1))
+        self.show(0.1, spot, closed=(1, 1))
+        self.show(0.16, spot, closed=(1, 0))
+
+    def clicks(self):
+        return [spot for name, spot in self.done if name == "click"]
+
+    def last(self):
+        return [spot for name, spot in self.done if name == "move"][-1]
+
+    def test_moves_across_the_whole_screen(self):
+        # The picture is mirrored: your right is the left of the picture.
+        for spot, wanted in (((525, 58), (0, 0)), ((115, 326), (1, 1)), ((320, 192), (0.5, 0.5)),
+                             ((600, 20), (0, 0))):
+            self.show(1, spot)
+            np.testing.assert_allclose(self.last(), wanted, atol=0.01)
+        self.assertEqual(self.clicks(), [])
+
+    def test_steady_when_still_and_quick_when_moving(self):
+        self.show(1)
+        still = [spot for name, spot in self.show(1) if name == "move"]
+        self.assertLess(np.std(still, axis=0).max(), 0.001)  # 2 pixels of 1920
+        self.show(0.4, (320, 200), (160, 200))
+        self.show(0.12, (160, 200))
+        self.assertAlmostEqual(self.last()[0], 0.89, delta=0.03)
+
+    def test_click_lands_where_you_pointed(self):
+        self.show(1, (250, 150))
+        aimed = self.last()
+        self.click_at((250, 150))
+        self.assertEqual(len(self.clicks()), 1)
+        np.testing.assert_allclose(self.clicks()[0], aimed, atol=0.005)
+
+    def test_holding_a_pinch_clicks_once(self):
+        self.show(1)
+        self.show(0.2, closed=(0, 1))
+        self.show(2, closed=(1, 1))
+        self.assertEqual(len(self.clicks()), 1)
+
+    def test_double_click_stays_on_one_spot(self):
+        self.show(1)
+        self.click_at((320, 200))
+        self.click_at((323, 202))
+        self.assertEqual(len(self.clicks()), 2)
+        self.assertEqual(self.clicks()[0], self.clicks()[1])
+        # Then it moves on as usual.
+        self.show(1, (200, 150))
+        self.assertGreater(self.last()[0], 0.7)
+
+    def test_no_accidental_clicks(self):
+        self.show(1, closed=(1, 1))              # already pinched when it appears
+        self.assertEqual(self.clicks(), [])
+        self.show(0.5, points=False)
+        self.show(1, closed=(0, 0.6))            # almost, but not touching
+        self.show(0.5, shape="fist")
+        self.show(0.5, shape="palm")
+        self.show(0.5, points=False)
+        self.assertEqual(self.clicks(), [])
+
+    def test_a_lost_picture_does_not_matter(self):
+        self.show(1)
+        self.show(0.08, points=False)
+        self.click_at((320, 200))
+        self.assertEqual(len(self.clicks()), 1)
+
+    def test_other_shapes(self):
+        self.show(0.5)
+        for shape, up in (("two", False), ("three", True)):
+            done = self.show(1, shape=shape)
+            steps = sum(amount for name, amount in done if name == "scroll")
+            self.assertGreater(steps if up else -steps, 2)
+            self.assertNotIn("move", [name for name, _ in done])
+        self.assertEqual([n for n, _ in self.show(1.2, shape="palm")], [])  # rests, no pause
+        self.assertEqual([n for n, _ in self.show(1.2, shape="fist")], ["stop"])
 
 
 class Camera:
@@ -271,6 +385,42 @@ class HandControlTests(unittest.TestCase):
             self.assertIn("Click on your browser", control._gesture("next", 0))
         self.assertIsNone(control._gesture("close", 0))
 
+    def test_finger_mouse(self):
+        win = control.browser.win
+        moves, clicks = [], []
+        with patch.object(win, "point", lambda x, y: moves.append((x, y))), \
+                patch.object(win, "click_here", lambda: clicks.append(moves[-1])):
+            self.assertTrue(control.handle_command("turn on finger mouse").ok)
+            self.assertTrue(hand_control.is_pointing())
+            self.points = pointing(320, 200)
+            self.wait(lambda: len(moves) > 15)
+            self.points = pointing(320, 200, closed=1)
+            self.wait(lambda: clicks)
+            self.assertIn("Click!", self.shown)
+            # Off means back to gestures, with the camera still on.
+            self.assertIn("gestures are back", control.handle_command("finger mouse off").message)
+            self.assertTrue(hand_control.is_on())
+            time.sleep(0.2)
+            count = len(moves)
+            time.sleep(0.2)
+            self.assertEqual(len(moves), count)
+        control.handle_command("hand mouse")
+        self.assertTrue(hand_control.is_pointing())
+        control.handle_command("turn off hand control")
+        self.assertFalse(hand_control.is_on())
+        self.assertFalse(hand_control.mouse)
+
+    def test_finger_mouse_is_only_for_the_user(self):
+        from arvis.voice import arvis_voice
+        result = arvis_voice.run_tool_call({"name": "finger_mouse", "arguments": '{"on": true}'})
+        self.assertFalse(result.ok)
+        self.assertFalse(hand_control.is_on())
+        for text in ("mouse", "my mouse is broken", "buy a mouse"):
+            self.assertIsNone(control.handle_command(text), text)
+        with patch.object(hand_control, "_open_camera", side_effect=hand_control.CameraProblem()):
+            self.assertFalse(control.handle_command("finger mouse").ok)
+        self.assertFalse(hand_control.mouse)
+
     def test_every_way_to_turn_it_off(self):
         for text in ("turn off hand control", "Turn of hand control.", "turn off and control",
                      "turn off hang control", "turn off handcontrol", "turn off hand control now",
@@ -340,6 +490,22 @@ class HandControlTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     DOWNLOAD(path)
             self.assertEqual(os.listdir(os.path.dirname(path)), [])
+
+    def test_ring(self):
+        from PySide6.QtWidgets import QApplication
+        from arvis.window.ui_widgets import PointerRing
+        QApplication.instance() or QApplication([])
+        ring = PointerRing()
+        ring.show_status("Pointing", True)
+        self.assertTrue(ring.isVisible())
+        ring.show_status("Click!", True)
+        ring.grab()
+        ring.follow()
+        self.assertGreater(ring.flash, 0)
+        for text, pointing_on in (("Open palm", True), ("Pointing", False), ("", False)):
+            ring.show_status("Pointing", True)
+            ring.show_status(text, pointing_on)
+            self.assertFalse(ring.isVisible())
 
     def test_preview(self):
         from PySide6.QtWidgets import QApplication

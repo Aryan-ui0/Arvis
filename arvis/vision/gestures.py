@@ -27,7 +27,8 @@ NAMES = {
     "one": "One finger", "two": "Two fingers", "three": "Three fingers",
     "palm": "Open palm",
     "pinch": "Pinch", "fist": "Fist", "far": "Move your hand closer",
-    "tilted": "Hold your hand upright", "other": "I see your hand",
+    "tilted": "Hold your hand upright", "pointing": "Pointing",
+    "other": "I see your hand",
 }
 GESTURES = ("one", "two", "three", "palm", "pinch", "fist")
 
@@ -70,7 +71,9 @@ def shape_of(points, width, spatial=None):
 
 class Gestures:
 
-    def __init__(self):
+    def __init__(self, scrolls=None, allowed=GESTURES):
+        self.scrolls = scrolls or {"one": 1, "two": -1}
+        self.allowed = allowed
         self.recent = deque(maxlen=LOOKS)
         self.shape = None      # the shape we believe
         self.since = 0.0
@@ -114,16 +117,16 @@ class Gestures:
             self.hold = HOLD_PALM_AFTER_ACTING if now - self.acted < 1 else HOLD_PALM
             return []
         # Nothing happens while the hand is changing shape.
-        if seen != self.shape or seen not in GESTURES:
+        if seen != self.shape or seen not in self.allowed:
             return []
         if self.start is None:
             self.start = self.place
 
-        if seen in ("one", "two"):
+        if seen in self.scrolls:
             rate = min(SCROLL_FASTEST, SCROLL_START + SCROLL_SPEEDS_UP * (now - self.since))
             self.owed += rate * passed
             steps, self.owed = int(self.owed), self.owed % 1
-            return [("scroll", steps if seen == "one" else -steps)] if steps else []
+            return [("scroll", steps * self.scrolls[seen])] if steps else []
 
         if seen == "three":
             if now - self.since < HOLD_THREE:

@@ -199,6 +199,20 @@ def scroll(programs, x, y, steps):
                                 MOUSE_WHEEL, 0, None)] * abs(steps), programs)
 
 
+def point(x, y):
+    """Move the pointer. 0 to 1 across the main screen."""
+    width, height = _user32().GetSystemMetrics(0), _user32().GetSystemMetrics(1)
+    _user32().SetCursorPos(round(x * (width - 1)), round(y * (height - 1)))
+
+
+def click_here():
+    """Press the left button where the pointer is, in any app.
+
+    Only for the finger mouse, where the user is the one pointing.
+    """
+    _send([_Mouse(0, 0, 0, MOUSE_DOWN, 0, None), _Mouse(0, 0, 0, MOUSE_UP, 0, None)], None)
+
+
 def front_window():
     return _user32().GetForegroundWindow()
 
@@ -217,6 +231,12 @@ def roll(window, steps):
     if not (left < pointer.x < right and top < pointer.y < bottom):
         _user32().SetCursorPos(int(left + right) // 2, int(top + bottom) // 2)
         time.sleep(0.05)
+    _send([_Mouse(0, 0, WHEEL_STEP if steps > 0 else -WHEEL_STEP,
+                  MOUSE_WHEEL, 0, None)] * abs(steps), None)
+
+
+def roll_here(steps):
+    """Turn the wheel wherever the pointer is."""
     _send([_Mouse(0, 0, WHEEL_STEP if steps > 0 else -WHEEL_STEP,
                   MOUSE_WHEEL, 0, None)] * abs(steps), None)
 

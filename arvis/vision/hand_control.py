@@ -9,8 +9,10 @@ import time
 
 from arvis.vision import hand_tracker
 from arvis.vision.gestures import NAMES, Gestures
+from arvis.vision.pointer import Pointer
 
 LOOKS_PER_SECOND = 15
+POINTER_LOOKS = 30     # so the pointer moves smoothly
 RESTING_LOOKS = 5      # to save battery while there is no hand
 REST_AFTER = 5         # seconds
 START_SECONDS = 30     # the first time, the model has to download
@@ -25,6 +27,9 @@ show_status = None
 
 # The latest picture for the window, mirrored, with the hand drawn on it.
 picture = None
+
+# True for the finger mouse, instead of the usual gestures.
+mouse = False
 
 _lock = threading.Lock()
 _thread = None
@@ -74,8 +79,8 @@ def _draw(frame, points):
 
 
 def _watch(camera, tracker, act, minutes, stop):
-    global picture
-    gestures = Gestures()
+    global picture, mouse
+    gestures = pointer = None
     last_hand = time.monotonic()
     last_look = last_view = 0.0
     missed = 0
@@ -92,7 +97,10 @@ def _watch(camera, tracker, act, minutes, stop):
         missed = 0
 
         now = time.monotonic()
-        if now - last_view < 1 / LOOKS_PER_SECOND - 0.01:
+        if mouse != (pointer is not None) or gestures is None:
+            pointer = Pointer() if mouse else None
+            gestures = pointer or Gestures()
+        if now - last_view < 1 / (POINTER_LOOKS if mouse else LOOKS_PER_SECOND) - 0.01:
             continue
         ok, frame = camera.retrieve()
         if not ok:
@@ -109,14 +117,17 @@ def _watch(camera, tracker, act, minutes, stop):
             last_hand = now
         elif now - last_hand > minutes * 60 > 0:
             print("\n[HANDS] No hand for a while, so the camera is off.")
+            mouse = False
             return
 
         text = None
-        for name, amount in gestures.update(
-                points, frame.shape[1], now, tracker.spatial):
+        size = (frame.shape[1], frame.shape[0]) if pointer else frame.shape[1]
+        for name, amount in gestures.update(points, size, now, tracker.spatial):
             if stop.is_set():
                 return
             text = act(name, amount) or text
+            if name == "click":
+                shown = None  # so that every click is shown
         if text:
             shown_until = now + 1.2
         elif now < shown_until:
@@ -175,8 +186,14 @@ def turn_on(act, camera=0, minutes=3):
     return done
 
 
+def is_pointing():
+    return mouse and is_on()
+
+
 def ask_to_stop():
     """Stop watching, without waiting for it."""
+    global mouse
+    mouse = False
     _stop.set()
 
 

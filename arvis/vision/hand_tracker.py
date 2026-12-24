@@ -68,11 +68,14 @@ class HandTracker:
 
     def find(self, picture):
         """Return the 21 points of a hand, in pixels, or None."""
-        if self.square is None:
+        points = None
+        if self.square is not None:
+            points = self._find_points(picture, *self.square)
+        if points is None:  # it moved away, or there wasn't one
             self.square = self._find_palm(picture)
-        if self.square is None:
-            return None
-        points = self._find_points(picture, *self.square)
+            if self.square is None:
+                return None
+            points = self._find_points(picture, *self.square)
         self.square = None if points is None else self._around(points)
         return points
 

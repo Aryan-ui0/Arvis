@@ -15,7 +15,7 @@ from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
 from arvis.vision import hand_control
-from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PracticeDialog
+from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PointerRing, PracticeDialog
 
 
 class UIEventBridge(QObject):
@@ -246,11 +246,13 @@ def main():
 
     # Shows that the camera is on, and what it understood.
     preview = HandPreview()
+    ring = PointerRing()
     CameraView.source = lambda: hand_control.picture
 
     def show_hands(text=None):
         text = window.camera_text.text() if text is None else text
-        window.show_camera(text)
+        window.show_camera(text, hand_control.mouse)
+        ring.show_status(text, hand_control.is_pointing())
         # In ARVIS's own window the camera is already in view.
         preview.show_status("" if window.isActiveWindow() else text)
 

@@ -3,8 +3,8 @@
 import math
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
 from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 CYAN = "#54e7ff"
@@ -399,6 +399,59 @@ class HandPreview(QWidget):
         p.setPen(QPen(QColor(CYAN), 1))
         p.setBrush(QColor("#0b1826"))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        p.end()
+
+
+class PointerRing(QWidget):
+    """A ring around the pointer while the finger mouse is on."""
+
+    SIZE = 54
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.flash = 0.0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.follow)
+
+    def show_status(self, text, pointing):
+        """Shown while the finger is pointing. It fills for a moment on a click."""
+        if not (pointing and text in ("Pointing", "Pinch", "Click!")):
+            self.timer.stop()
+            self.hide()
+            return
+        if text == "Click!":
+            self.flash = 1.0
+        if not self.isVisible():
+            self.follow()
+            self.show()
+            self.timer.start(16)
+
+    def follow(self):
+        self.move(QCursor.pos() - QPoint(self.SIZE // 2, self.SIZE // 2))
+        if self.flash > 0:
+            self.flash = max(0.0, self.flash - 0.06)
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle = QPointF(self.SIZE / 2, self.SIZE / 2)
+        radius = self.SIZE / 2 - 5 - 8 * self.flash
+        fill = QColor(CYAN)
+        fill.setAlpha(int(40 + 150 * self.flash))
+        p.setBrush(fill)
+        # A dark edge keeps it visible on white pages.
+        p.setPen(QPen(QColor(6, 36, 51, 200), 5))
+        p.drawEllipse(middle, radius, radius)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(CYAN), 2.5))
+        p.drawEllipse(middle, radius, radius)
         p.end()
 
 

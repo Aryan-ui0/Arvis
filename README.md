@@ -98,6 +98,22 @@ and in a small preview in the corner while you use other apps. To stop, click
 by itself after 3 minutes without a hand. Change that with `hand_control_minutes`,
 and the camera with `camera`, in `arvis_settings.json`.
 
+## Finger mouse
+
+Say "finger mouse", or click the button under the camera picture. A ring shows
+where you are pointing.
+
+| Your hand | What happens |
+|---|---|
+| One finger up | Moves the pointer |
+| Touch that finger with your thumb | Clicks. Twice quickly is a double click |
+| Two fingers up, or three | Scrolls down, or up |
+| Open palm | Rests the pointer |
+
+It works in every app and clicks whatever you point at, like a real mouse. Say
+"finger mouse off" to go back to the usual gestures, or "turn off hand control"
+to turn the camera off too.
+
 ## Your own voice
 
 Set `voice` and `voice_speed` in `arvis_settings.json`. A speed of 0 is normal
