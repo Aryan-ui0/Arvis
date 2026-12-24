@@ -29,6 +29,7 @@ from arvis.storage import memory as memory_tools
 from arvis.storage import reminders as reminder_tools
 from arvis.control import spotify
 from arvis.control import web_info
+from arvis.vision import hand_control as hands
 from arvis.storage.arvis_settings import load_settings
 
 SETTINGS = load_settings()
@@ -678,6 +679,78 @@ def press_enter():
 
 
 # ==================================================
+# HAND GESTURES
+# ==================================================
+
+# Set by the window: stops ARVIS talking.
+stop_talking = None
+
+
+def _gesture(name, amount):
+    """Everything a hand can do. Returns what to show on the screen."""
+
+    if name == "scroll":
+        window = browser.win.find_window(browser.BROWSERS)
+        if window is None:
+            return "Open a browser to scroll"
+        try:
+            # Coming from ARVIS's own window, the browser is what they mean.
+            if browser.win.own_window_in_front():
+                browser.win.bring_to_front(window, browser.BROWSERS)
+            browser.win.roll(browser.BROWSERS, window, amount)
+        except browser.win.NotInFront:
+            return "Click on your browser to scroll"
+        browser.hide_numbers()
+        return "Scrolling up" if amount > 0 else "Scrolling down"
+
+    if name == "volume":
+        direction = "up" if amount > 0 else "down"
+        _press_key(VOLUME_KEYS[direction], times=min(abs(amount), 10))
+        return f"Volume {direction}"
+
+    if name == "pause":
+        _press_key(MEDIA_KEYS["play_pause"])
+        return "Play / pause"
+
+    if name == "stop" and stop_talking and stop_talking():
+        return "Stopped talking"
+    return None
+
+
+def hand_control(on=None):
+    """Turn the camera on or off. Without a choice, switch it."""
+
+    if on is None:
+        on = not hands.is_on()
+    if not on:
+        if hands.turn_off():
+            return ActionResult(True, "Hand control is off, and so is the camera.")
+        return ActionResult(False, "The camera is still closing. Give it a few seconds.")
+
+    try:
+        ready = hands.turn_on(
+            _gesture, int(SETTINGS["camera"]), SETTINGS["hand_control_minutes"])
+    except hands.CameraProblem:
+        return ActionResult(
+            False, "I can't use the camera. Close other apps that use it, open its "
+            "cover, and check that Windows lets desktop apps use the camera."
+        )
+    except ImportError:
+        return ActionResult(
+            False, "Hand control needs one more install. Run the pip install "
+            "command from the README, then restart me."
+        )
+    except (OSError, ValueError):
+        return ActionResult(False, "I couldn't download the hand model. Check your internet.")
+    if not ready:
+        return ActionResult(True, "Hand control is still starting. Watch for its label.")
+    return ActionResult(
+        True, "The camera is on. Two fingers scroll, an open palm pauses, "
+        "and a pinch changes the volume."
+    )
+
+
+# ==================================================
 # PROJECTS
 # ==================================================
 
@@ -939,6 +1012,7 @@ ACTIONS = {
     "type_in_page": type_in_page,
     "browser_key": browser_key,
     "press_enter": press_enter,
+    "hand_control": hand_control,
     "open_project": open_project,
     "set_reminder": set_reminder,
     "list_reminders": list_reminders,
@@ -1045,7 +1119,7 @@ TOOLS = [
 ]
 
 # The model may not use these, even if it asks. Only the user's own words can.
-USER_ONLY = {"press_enter"}
+USER_ONLY = {"press_enter", "hand_control"}
 
 if SETTINGS["browser_control"]:
     TOOLS += [
@@ -1284,6 +1358,19 @@ def handle_command(text):
 
     if LOOK.fullmatch(lowered):
         return execute_action("look_at_screen")
+
+    match = re.fullmatch(
+        r"(?:(turn on|switch on|start|enable|turn off|switch off|stop|disable) )?"
+        r"(?:the |my )?(?:hands?|gestures?|hand gestures?)"
+        r" ?(?:controls?|tracking|gestures?|mode)(?: (on|off))?", lowered
+    )
+    if match:
+        choice = match.group(2) or match.group(1)
+        return execute_action("hand_control", {
+            "on": choice in ("on", "turn on", "switch on", "start", "enable")
+            if choice else None})
+    if re.fullmatch(r"(?:turn off|switch off|stop|close) (?:the |my )?camera", lowered):
+        return execute_action("hand_control", {"on": False})
 
     result = _browser_command(command, lowered)
     if result:

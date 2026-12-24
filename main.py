@@ -13,7 +13,8 @@ from arvis.control import desktop
 from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
-from arvis.window.ui_widgets import NumberLabels
+from arvis.vision import hand_control
+from arvis.window.ui_widgets import HandBadge, NumberLabels
 
 
 class UIEventBridge(QObject):
@@ -23,6 +24,7 @@ class UIEventBridge(QObject):
     look_finished = Signal()
     hotkey_pressed = Signal()
     labels_changed = Signal(object)
+    hands_changed = Signal(str)
 
 
 class ARVISWindow(MainWindow):
@@ -75,6 +77,7 @@ class ARVISWindow(MainWindow):
         self.hide()
         if self.tray:
             self.tray.hide()
+        hand_control.turn_off()
         arvis_voice.request_shutdown()
         if self.worker_thread.is_alive():
             self.worker_thread.join(timeout=6)
@@ -218,6 +221,19 @@ def main():
         lambda areas: labels.show_areas(areas, browser.NUMBERS_SECONDS)
     )
     browser.show_labels = bridge.labels_changed.emit
+
+    # Shows that the camera is on, and what it understood.
+    badge = HandBadge()
+    bridge.hands_changed.connect(badge.show_status)
+    hand_control.show_status = bridge.hands_changed.emit
+
+    def stop_talking():
+        talking = arvis_voice.speaking_event.is_set()
+        if talking:
+            arvis_voice.stop_speaking()
+        return talking
+
+    computer_control.stop_talking = stop_talking
 
     bridge.look_started.connect(make_way)
     bridge.look_finished.connect(come_back)

@@ -45,6 +45,10 @@ DEFAULTS = {
     "hotkey": "ctrl+alt+j",
     # Let ARVIS click, type and scroll in your browser when you ask.
     "browser_control": True,
+    # Which camera hand control uses (0 is the first), and after how many
+    # minutes without a hand the camera turns itself off. 0 = never.
+    "camera": 0,
+    "hand_control_minutes": 3,
     # The Groq model that looks at the screen.
     "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.

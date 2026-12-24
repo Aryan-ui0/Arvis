@@ -39,6 +39,7 @@ QUICK_ACTIONS = (
     ("5 min timer", "set a timer for 5 minutes"),
     ("Weather", "what's the weather"),
     ("Today's news", "what are the top news stories today"),
+    ("Hand control", "hand control"),
 )
 
 

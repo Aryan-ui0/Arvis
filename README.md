@@ -29,6 +29,7 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - In your browser: "click the third link", "click Sign in", "scroll down",
   "go back", "new tab", "search this site for shoes", "type hello"
 - "Show numbers" labels everything it can click; then say "click 12"
+- "Turn on hand control", then use your hand in front of the camera (see below)
 - "What's this error?" or "explain the code on my screen"
 - "Remember that my exam is on Friday", "what do you remember about me?",
   "forget everything"
@@ -58,6 +59,23 @@ clock, and "Keep listening when I close the window" does the same for a normal
 start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
 with Windows" on again. Started this way there is no terminal, so messages,
 including what you said, go to `arvis_data/arvis.log` until the next start.
+
+## Hand control
+
+Say "turn on hand control" or click the **Hand control** button. The first time,
+it downloads an 8 MB model. Hold your hand up, facing the camera, and hold each
+shape for a moment.
+
+| Your hand | What happens |
+|---|---|
+| Two fingers up, then move higher or lower and stay there | Scrolls the browser |
+| Open palm, held still for a second | Play or pause |
+| Thumb and first finger touching, other fingers up, then move up or down | Volume |
+| Fist | Stops ARVIS talking |
+
+A label in the corner shows that the camera is on. Say "turn off hand control",
+or it turns off by itself after 3 minutes without a hand. Change that with
+`hand_control_minutes`, and the camera with `camera`, in `arvis_settings.json`.
 
 ## Your own voice
 
@@ -91,6 +109,8 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   AI model, it gets the text of what was clicked. ARVIS only clicks and types in
   browsers, never fills in password boxes, and asks before pressing buttons such
   as Buy, Send or Delete. It can be turned off in Settings.
+- **Hand control** looks at the camera on the laptop only while it is on. Pictures
+  are never saved or sent. Only you can turn it on; the AI model can't.
 - **Web answers** send a short search to search engines, and **the weather** sends
   the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
@@ -115,6 +135,7 @@ like a password or key, but it can't recognise every one.
 | `main.py` | Starts ARVIS |
 | `arvis/voice/` | Wake word, speech to text, the AI model and the voice |
 | `arvis/control/` | Apps, browser, Spotify, weather, web answers, Windows startup |
+| `arvis/vision/` | Finding your hand in the camera and reading gestures |
 | `arvis/window/` | The window, the orb and the settings window |
 | `arvis/storage/` | Settings, saved facts and reminders |
 | `assets/` | The logo. Replace `arvis.ico` to change it |

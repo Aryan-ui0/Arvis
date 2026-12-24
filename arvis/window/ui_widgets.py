@@ -301,6 +301,38 @@ class ListRow(QFrame):
         row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
 
+class HandBadge(QLabel):
+    """A small label in the corner, on top of everything while the camera is on."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setStyleSheet("color: #d8fbff; padding: 8px 16px; font-size: 13px; font-weight: 600;")
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(CYAN), 1))
+        p.setBrush(QColor("#0b1826"))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 15, 15)
+        p.end()
+        super().paintEvent(event)
+
+    def show_status(self, text):
+        if not text:
+            self.hide()
+            return
+        self.setText(f"<span style='color:#ff6b6b'>●</span>&nbsp; Camera on &nbsp;·&nbsp; {text}")
+        self.adjustSize()
+        corner = QGuiApplication.primaryScreen().availableGeometry().bottomRight()
+        self.move(corner.x() - self.width() - 20, corner.y() - self.height() - 20)
+        self.show()
+
+
 class NumberLabels(QWidget):
     """Numbers drawn over the browser. The mouse goes straight through them."""
 

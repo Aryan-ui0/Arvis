@@ -199,5 +199,29 @@ def scroll(programs, x, y, steps):
                                 MOUSE_WHEEL, 0, None)] * abs(steps), programs)
 
 
+def roll(programs, window, steps):
+    """Turn the wheel over a window many times in a row.
+
+    The pointer is only moved if it isn't over the window, and it stays there,
+    so it doesn't jump about while scrolling.
+    """
+    left, top, right, bottom = area(window)
+    pointer = Point()
+    _user32().GetCursorPos(ctypes.byref(pointer))
+    if not (left < pointer.x < right and top < pointer.y < bottom):
+        _user32().SetCursorPos(int(left + right) // 2, int(top + bottom) // 2)
+        time.sleep(0.05)
+    _send([_Mouse(0, 0, WHEEL_STEP if steps > 0 else -WHEEL_STEP,
+                  MOUSE_WHEEL, 0, None)] * abs(steps), programs)
+
+
+def own_window_in_front():
+    """Whether the window in front is ARVIS's."""
+    process = ctypes.c_ulong()
+    window = _user32().GetForegroundWindow()
+    _user32().GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(process))
+    return process.value == os.getpid()
+
+
 def start(address):
     os.startfile(address)
