@@ -70,6 +70,13 @@ start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
 with Windows" on again. Started this way there is no terminal, so messages,
 including what you said, go to `arvis_data/arvis.log` until the next start.
 
+## Whispering
+
+ARVIS hears quiet voices and whispers, also "Hey Jarvis". The first start
+downloads a 2 MB model for this. While ARVIS itself is talking you need a normal
+voice to interrupt it, or press Esc. If it reacts to a quiet TV or people further
+away, turn off "Hear me when I whisper or talk quietly" in Settings.
+
 ## Only your voice
 
 Say "learn my voice", or click **Learn my voice** in Settings. ARVIS shows 30
@@ -79,6 +86,9 @@ that it only replies to you.
 
 - "Listen to everyone" and "only listen to me" switch it off and on.
 - "Learn more of my voice" adds another round without starting over.
+- "Learn my whisper" teaches it eight whispered sentences. A whisper sounds
+  nothing like your normal voice, so without this it ignores your whispers while
+  it only replies to you. Whispers are also easier to mix up between people.
 - "Forget my voice" erases it.
 - **Voice check** in Settings makes it stricter or more relaxed.
 

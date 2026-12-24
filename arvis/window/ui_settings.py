@@ -77,6 +77,9 @@ class SettingsDialog(QDialog):
         self.browser = QCheckBox("Click, type and scroll in my browser when I ask")
         self.browser.setChecked(settings["browser_control"])
         layout.addWidget(self.browser)
+        self.whispers = QCheckBox("Hear me when I whisper or talk quietly")
+        self.whispers.setChecked(settings["hear_whispers"])
+        layout.addWidget(self.whispers)
         self.only_me = QCheckBox("Only reply to my voice")
         self.only_me.setChecked(settings["voice_lock"] and voiceprint_exists())
         self.only_me.setEnabled(voiceprint_exists())
@@ -140,6 +143,7 @@ class SettingsDialog(QDialog):
             "stay_in_tray": self.tray.isChecked(),
             "browser_control": self.browser.isChecked(),
             "voice_strictness": self.strict.value(),
+            "hear_whispers": self.whispers.isChecked(),
             **({"voice_lock": self.only_me.isChecked()} if self.only_me.isEnabled() else {}),
         }
 

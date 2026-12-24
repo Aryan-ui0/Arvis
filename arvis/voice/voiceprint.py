@@ -19,6 +19,7 @@ import webrtcvad
 
 from arvis import downloads
 from arvis.paths import ROOT
+from arvis.voice import hearing
 
 MODEL_FILE = os.path.join(ROOT, "arvis_data", "models", "voice_resnet34.onnx")
 SOURCE = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -37,6 +38,10 @@ SHORT = 1.2            # up to here, the practised short phrases count too
 LENGTHS = (0.6, 1.2, 2.0)
 NEEDED = (0.28, 0.36, 0.40)
 LOWEST, HIGHEST = 0.16, 0.5
+# Whispers sound more alike, so they are only compared with the user's own
+# whispers, and have to match those better.
+WHISPER_NEEDED = (0.40, 0.46, 0.52)
+WHISPER_LOWEST = 0.30
 JUST_HEARD = 20        # seconds: the user is probably still the one talking
 JUST_HEARD_BONUS = 0.05
 
@@ -105,10 +110,11 @@ class VoiceModel:
         self.session = onnxruntime.InferenceSession(
             path, options, providers=["CPUExecutionProvider"])
 
-    def describe(self, samples):
+    def describe(self, samples, whispered=False):
         """Returns (256 numbers, seconds of speech), or (None, seconds)."""
-        speech, seconds = only_speech(np.asarray(samples, dtype=np.int16))
-        if seconds < SHORTEST:
+        cut = hearing.loud_part if whispered else only_speech
+        speech, seconds = cut(np.asarray(samples, dtype=np.int16))
+        if seconds < SHORTEST or len(speech) < WINDOW:
             return None, seconds
         found = self.session.run(None, {"feats": features(speech[:LONGEST])[None]})[0][0]
         return _unit(found), seconds
@@ -117,9 +123,10 @@ class VoiceModel:
 class Voiceprint:
     """What the user sounds like, from their practice sentences."""
 
-    def __init__(self, sentences=(), phrases=()):
+    def __init__(self, sentences=(), phrases=(), whispers=()):
         self.sentences = [np.asarray(item, dtype=np.float32) for item in sentences]
         self.phrases = [np.asarray(item, dtype=np.float32) for item in phrases]
+        self.whispers = [np.asarray(item, dtype=np.float32) for item in whispers]
         self.last_heard = -1000.0
 
     @classmethod
@@ -128,17 +135,20 @@ class Voiceprint:
         try:
             with np.load(path, allow_pickle=False) as saved:
                 sentences, phrases = saved["sentences"], saved["phrases"]
+                # Voices saved by an older ARVIS don't have any.
+                whispers = saved["whispers"] if "whispers" in saved else ()
         except FileNotFoundError:
             return None
         if sentences.ndim != 2 or not len(sentences) or sentences.shape[1] != 256:
             raise ValueError("the saved voice is damaged")
-        return cls(sentences, phrases)
+        return cls(sentences, phrases, whispers)
 
     def save(self, path=PRINT_FILE):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "wb") as file:
             np.savez(file, sentences=np.array(self.sentences),
-                     phrases=np.array(self.phrases).reshape(-1, 256))
+                     phrases=np.array(self.phrases).reshape(-1, 256),
+                     whispers=np.array(self.whispers).reshape(-1, 256))
         os.replace(path + ".tmp", path)
 
     def score(self, voice, seconds):
@@ -147,19 +157,31 @@ class Voiceprint:
             return general
         return (general + float(_unit(sum(self.phrases)) @ voice)) / 2
 
-    def steadiness(self):
+    def steadiness(self, items=None):
         """How alike the user's own sentences are: the score nearly all reach."""
-        if len(self.sentences) < 3:
+        items = self.sentences if items is None else items
+        if len(items) < 3:
             return 0.0
-        total = sum(self.sentences)
-        return float(np.percentile(
-            [_unit(total - item) @ item for item in self.sentences], 10))
+        total = sum(items)
+        return float(np.percentile([_unit(total - item) @ item for item in items], 10))
 
     def needed(self, seconds, strictness=0):
         needed = float(np.interp(seconds, LENGTHS, NEEDED))
         # Some microphones make everyone score lower, the user included.
         needed = min(needed, 0.8 * self.steadiness())
         return min(HIGHEST, max(LOWEST, needed + strictness / 100))
+
+    def is_whispering_user(self, voice, seconds, strictness=0, now=None):
+        """The same as is_user, for a whisper."""
+        if not self.whispers:
+            return False, 0.0, 1.0
+        score = float(_unit(sum(self.whispers)) @ voice)
+        needed = min(float(np.interp(seconds, LENGTHS, WHISPER_NEEDED)),
+                     0.8 * self.steadiness(self.whispers))
+        needed = max(WHISPER_LOWEST, needed + strictness / 100)
+        if score >= needed:
+            self.last_heard = time.monotonic() if now is None else now
+        return score >= needed, score, needed
 
     def is_user(self, voice, seconds, strictness=0, now=None):
         """Returns (whether it is the user, the score, the score needed)."""
@@ -209,6 +231,17 @@ PHRASES = (
     (NORMAL, "Scroll down"), (FAR, "Hey Jarvis"), (FAR, "Stop"), (FAR, "Next tab"),
     (QUIET, "Hey Jarvis"), (QUIET, "Go back"), (FAST, "Hey Jarvis"),
 )
+WHISPER = "Whisper this one."
+WHISPERS = tuple((WHISPER, text) for text in (
+    "Hey Jarvis, open YouTube for me.",
+    "What time is it right now?",
+    "Turn the volume down and pause the song.",
+    "Set an alarm for seven in the morning.",
+    "Scroll down and click on the first link.",
+    "Take a screenshot and close this tab.",
+    "Hey Jarvis, tell me a story about space.",
+    "Please search for the best places to visit.",
+))
 EXTRA = (
     (AGAIN, "The train to the city leaves early every morning."),
     (AGAIN, "Open my code and show me what I worked on last."),
@@ -237,9 +270,17 @@ def was_read(wanted, heard):
 class Practice:
     """Goes through the sentences, and says why when one has to be repeated."""
 
-    def __init__(self, model, known=None):
+    def __init__(self, model, known=None, whispers=False):
         self.model = model
-        self.print = Voiceprint(known.sentences, known.phrases) if known else Voiceprint()
+        self.whispers = whispers
+        if whispers:
+            self.print = Voiceprint(known.sentences, known.phrases)
+            self.steps = [(note, text, True) for note, text in WHISPERS]
+            self.extra = []
+            self.at = 0
+            return
+        self.print = Voiceprint(
+            known.sentences, known.phrases, known.whispers) if known else Voiceprint()
         self.steps = [(note, text, True) for note, text in SENTENCES]
         self.steps += [(note, text, False) for note, text in PHRASES]
         self.extra = [(note, text, True) for note, text in EXTRA]
@@ -255,6 +296,9 @@ class Practice:
 
     def offer(self, samples, transcribe=None):
         """Use one recording. Returns None if it was good, or what was wrong."""
+
+        if self.whispers:
+            return self._offer_whisper(samples, transcribe)
 
         _, wanted, long = self.steps[self.at]
         loudest = int(np.abs(samples.astype(np.int32)).max()) if len(samples) else 0
@@ -279,4 +323,17 @@ class Practice:
         if self.done and self.extra and self.print.steadiness() < STEADY_ENOUGH:
             self.steps += self.extra[:5]
             del self.extra[:5]
+        return None
+
+    def _offer_whisper(self, samples, transcribe):
+
+        if not hearing.is_whisper(samples):
+            return "That was your normal voice. Whisper it."
+        voice, seconds = self.model.describe(samples, True)
+        if voice is None or seconds < 0.6:
+            return "That was too short. Whisper all of it."
+        if transcribe and not was_read(self.steps[self.at][1], transcribe(samples)):
+            return "I heard something else. Whisper it once more."
+        self.print.whispers.append(voice)
+        self.at += 1
         return None

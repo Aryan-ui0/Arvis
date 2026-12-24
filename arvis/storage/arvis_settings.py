@@ -36,6 +36,9 @@ DEFAULTS = {
     # (up to 10) lets fewer other people through but may ignore you more often.
     "voice_lock": False,
     "voice_strictness": 0,
+    # Hear quiet voices and whispers. Turn it off if ARVIS reacts to a quiet TV or
+    # to people talking further away.
+    "hear_whispers": True,
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 5,
     # Your city, for "what's the weather?".

@@ -71,7 +71,9 @@ class PhraseListener:
     def feed(self, frame):
         """Add 10 ms of sound. Returns a finished burst as bytes, or None."""
 
-        speaking = self.vad.is_speech(frame, RATE)
+        speaking = getattr(frame, "speech", None)
+        if speaking is None:
+            speaking = self.vad.is_speech(frame, RATE)
 
         if not self.frames:
             self.lead.append(frame)

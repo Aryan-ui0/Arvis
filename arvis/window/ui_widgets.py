@@ -542,7 +542,7 @@ class PracticeDialog(QDialog):
         self.problem = QLabel()
         self.problem.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.problem.setStyleSheet(f"color: {AMBER}; font-weight: 600;")
-        tip = QLabel("Read it out loud, then wait a second. It goes on by itself. "
+        tip = QLabel("Read it, then wait a second. It goes on by itself. "
                      "Only you should talk. The recordings are not saved.")
         tip.setObjectName("rowDetail")
         tip.setWordWrap(True)

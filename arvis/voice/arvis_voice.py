@@ -32,6 +32,7 @@ from arvis.voice.wakephrases import PhraseListener, match_phrase
 from arvis.voice.wakeword import WakeWordDetector
 from arvis.voice import offline_voice
 from arvis.voice import speech
+from arvis.voice import hearing
 from arvis.voice import voiceprint
 from arvis.storage.arvis_settings import save_settings
 
@@ -104,6 +105,10 @@ FRAME_SIZE = RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SIZE * 2
 
 INTERRUPT_VAD_FRAMES = 12
+# Sound kept from before someone was heard, so the first word is whole.
+LEAD_FRAMES = 30
+# After ARVIS itself was heard, wait this long before listening for whispers.
+ECHO_FRAMES = 30
 END_SILENCE_FRAMES = 80
 # Longer than END_SILENCE_FRAMES, so the end of a sentence is always seen.
 CAPTURE_TAIL_FRAMES = 90
@@ -262,6 +267,28 @@ audio_processor = AudioProcessor(
     stream_delay_ms=40
 )
 
+# Noise removal takes whispers for noise, so they are looked for without it.
+quiet_processor = AudioProcessor(
+    sample_rate=RATE,
+    num_channels=CHANNELS,
+    high_pass_filter=True
+)
+
+# Notices quiet speech. None if its model couldn't be loaded.
+speech_detector = None
+
+
+def load_speech_detector():
+
+    global speech_detector
+
+    try:
+        speech_detector = hearing.load()
+    except Exception as error:
+        speech_detector = None
+        print("\nHEARING ERROR:", repr(error))
+        print("I'll only hear normal and loud voices until I'm restarted.")
+
 
 # ==================================================
 # PERSONALITY
@@ -350,12 +377,15 @@ def create_audio_callback():
     interrupt_counter = 0
     capture_active = False
     silence_remaining = 0
+    lead = deque(maxlen=LEAD_FRAMES)
+    since_echo = 0
 
     def audio_callback(in_data, frame_count, time_info, status):
 
         nonlocal interrupt_counter
         nonlocal capture_active
         nonlocal silence_remaining
+        nonlocal since_echo
 
         try:
 
@@ -385,6 +415,12 @@ def create_audio_callback():
             clean = audio_processor.process(near, far)
             clean = np.asarray(clean, dtype=np.int16)
 
+            detector = speech_detector if SETTINGS["hear_whispers"] else None
+            if detector:
+                quiet = np.asarray(
+                    quiet_processor.process(near, np.zeros_like(near)), dtype=np.int16)
+            since_echo = 0 if far.any() else since_echo + 1
+
             for start in range(0, len(clean) - FRAME_SIZE + 1, FRAME_SIZE):
 
                 frame = clean[start:start + FRAME_SIZE]
@@ -393,6 +429,15 @@ def create_audio_callback():
                 raw_bytes = near[start:start + FRAME_SIZE].tobytes()
 
                 is_speech = microphone_enabled.is_set() and vad.is_speech(frame_bytes, RATE)
+
+                # ARVIS's own voice would be heard too, so while it talks only
+                # a clear voice counts.
+                if detector:
+                    heard = detector.is_speech(quiet[start:start + FRAME_SIZE].tobytes())
+                    if not speaking_event.is_set() and since_echo > ECHO_FRAMES:
+                        is_speech = microphone_enabled.is_set() and heard
+                    raw_bytes = hearing.tag(raw_bytes, heard)
+                frame_bytes = hearing.tag(frame_bytes, is_speech)
 
                 # INTERRUPT DETECTION
 
@@ -414,6 +459,7 @@ def create_audio_callback():
                 if not active and SETTINGS["wake_word"] != "cloud":
 
                     capture_active = False
+                    lead.clear()
 
                     if microphone_enabled.is_set() and not speaking_event.is_set():
                         try:
@@ -426,8 +472,18 @@ def create_audio_callback():
                 # SPEECH CAPTURE
 
                 if is_speech:
+                    if not capture_active:
+                        for earlier in lead:
+                            if not audio_queue.full():
+                                audio_queue.put_nowait(earlier)
+                        lead.clear()
                     capture_active = True
                     silence_remaining = CAPTURE_TAIL_FRAMES
+                elif not capture_active and microphone_enabled.is_set() \
+                        and since_echo > ECHO_FRAMES:
+                    lead.append(frame_bytes)
+                else:
+                    lead.clear()
 
                 if capture_active:
 
@@ -1253,8 +1309,13 @@ def get_utterance(source=audio_queue, lead=()):
 
     vad = webrtcvad.Vad(3)
 
+    def is_speech(frame):
+        # The microphone side usually knows already.
+        speech_heard = getattr(frame, "speech", None)
+        return vad.is_speech(frame, RATE) if speech_heard is None else speech_heard
+
     for frame in frames:
-        speech_frames += vad.is_speech(frame, RATE)
+        speech_frames += is_speech(frame)
 
     while len(frames) < MAX_UTTERANCE_SECONDS * 100:
 
@@ -1270,7 +1331,7 @@ def get_utterance(source=audio_queue, lead=()):
 
         frames.append(frame)
 
-        if vad.is_speech(frame, RATE):
+        if is_speech(frame):
             speech_frames += 1
             silence_frames = 0
         else:
@@ -1392,6 +1453,11 @@ def tell_speech_limit():
 
 def transcribe_with_groq(samples):
 
+    # Make a quiet voice as loud as a normal one.
+    loudest = int(np.abs(samples.astype(np.int32)).max())
+    if 0 < loudest < 8000:
+        samples = (samples * min(hearing.MOST_GAIN, 8000 / loudest)).astype(np.int16)
+
     wav_buffer = io.BytesIO()
 
     with wave.open(wav_buffer, "wb") as wav:
@@ -1440,6 +1506,10 @@ LEARN_VOICE = re.compile(
     r"(?:learn|train|save|record|recogni[sz]e|remember|practi[cs]e|set up) my voice(?: again)?"
     r"|voice (?:training|practice|setup)"
 )
+LEARN_WHISPER = re.compile(
+    r"(?:learn|train|save|record|recogni[sz]e|remember|practi[cs]e|set up) "
+    r"my (?:whisper(?:s|ing)?(?: voice)?|low voice|quiet voice)(?: again)?"
+)
 LEARN_MORE = re.compile(r"learn (?:more of my voice|my voice (?:better|more))")
 ONLY_ME = re.compile(
     r"(?:only|just) (?:listen|reply|respond|talk|answer) (?:only )?to (?:me|my voice)"
@@ -1478,28 +1548,57 @@ def is_user(samples, leniency=0):
     if not SETTINGS["voice_lock"] or known_voice is None or voice_model is None:
         return True
 
+    strictness = SETTINGS["voice_strictness"] - leniency
+    whispered = False
+
     try:
         voice, seconds = voice_model.describe(samples)
+        same, score, needed = (False, 0.0, 1.0) if voice is None else known_voice.is_user(
+            voice, seconds, strictness)
+        # A whisper has no voice in it, so it only resembles other whispers.
+        if not same and hearing.is_whisper(samples):
+            voice, seconds = voice_model.describe(samples, True)
+            if voice is not None:
+                whispered = True
+                if known_voice.whispers:
+                    same, score, needed = known_voice.is_whispering_user(
+                        voice, seconds, strictness)
         if voice is None:
             return False
-        same, score, needed = known_voice.is_user(
-            voice, seconds, SETTINGS["voice_strictness"] - leniency)
     except Exception as error:
         print("\nVOICE LOCK ERROR:", repr(error))
         return True
 
     print(f"\n[VOICE] {'You' if same else 'Someone else'}: "
-          f"{score:.2f} (needs {needed:.2f}, {seconds:.1f} seconds)")
+          f"{score:.2f} (needs {needed:.2f}, {seconds:.1f} seconds"
+          f"{', whispered' if whispered else ''})")
     if not same:
         emit_ui_event("stranger")
+        if whispered and not known_voice.whispers:
+            tell_about_whispers()
     return same
+
+
+whispers_told = False
+
+
+def tell_about_whispers():
+
+    global whispers_told
+
+    if not whispers_told:
+        whispers_told = True
+        emit_ui_event(
+            "notice", "I heard a whisper, but I can't tell if it was you. Say or type "
+            "\"learn my whisper\" once, and I'll know it from then on."
+        )
 
 
 def show_practice(problem="", **more):
     emit_ui_event("practice", json.dumps({**practice.prompt(), "problem": problem, **more}))
 
 
-def start_practice(more=False):
+def start_practice(more=False, whispers=False):
 
     global practice, practice_until, voice_model, active
 
@@ -1516,7 +1615,8 @@ def start_practice(more=False):
         say("I couldn't download the voice model. Check your internet and try again.")
         return
 
-    practice = voiceprint.Practice(voice_model, known_voice if more else None)
+    practice = voiceprint.Practice(
+        voice_model, known_voice if more or whispers else None, whispers)
     practice_until = time.monotonic() + PRACTICE_SECONDS
     active = True  # so the microphone is recorded
     clear_queue(audio_queue)
@@ -1568,6 +1668,7 @@ def practise():
         show_practice(problem or "")
         return
 
+    whispers = practice.whispers
     learned, practice = practice.print, None
     learned.last_heard = time.monotonic()
     learned.save()
@@ -1575,7 +1676,11 @@ def practise():
     print(f"\n[VOICE] Learned from {len(learned.sentences)} sentences and "
           f"{len(learned.phrases)} short phrases. Steadiness {learned.steadiness():.2f}")
     emit_ui_event("practice", json.dumps({"closed": True}))
-    set_voice_lock(True, "Got it, I know your voice now. From now on I'll only reply to you.")
+    if whispers:
+        say("Got it, I know your whisper now.")
+        return
+    set_voice_lock(True, "Got it, I know your voice now. From now on I'll only reply to you."
+                   + ("" if learned.whispers else " If you whisper too, say learn my whisper."))
 
 
 def set_voice_lock(on, message):
@@ -1593,7 +1698,13 @@ def handle_voice_command(phrase):
 
     global known_voice, forget_until
 
-    if LEARN_MORE.fullmatch(phrase) and known_voice:
+    if LEARN_WHISPER.fullmatch(phrase):
+        if known_voice is None:
+            say("I already hear whispers. I only need to learn yours if you want me to "
+                "reply to nobody else. For that, say learn my voice first.")
+        else:
+            start_practice(whispers=True)
+    elif LEARN_MORE.fullmatch(phrase) and known_voice:
         start_practice(more=True)
     elif LEARN_VOICE.fullmatch(phrase) or LEARN_MORE.fullmatch(phrase):
         start_practice()
@@ -2087,6 +2198,7 @@ def start_arvis(patient=False):
     print("(cloud)" if SETTINGS["wake_word"] == "cloud" else "(on this laptop)")
 
     load_wake_word()
+    load_speech_detector()
     start_loading_speech()
     load_known_voice()
 
