@@ -19,6 +19,7 @@ try:
 except ImportError:
     sys.modules["pyaudio"] = MagicMock(paContinue=0, paInt16=8)
 
+from arvis import downloads
 from arvis.control import computer_control as control
 from arvis.vision import hand_control, hand_tracker
 from arvis.vision.gestures import Gestures, shape_of
@@ -335,7 +336,7 @@ class HandControlTests(unittest.TestCase):
             path = os.path.join(folder, "models", "hand.task")
             answer = MagicMock()
             answer.__enter__.return_value.read.return_value = b"not a model"
-            with patch.object(hand_tracker.urllib.request, "urlopen", return_value=answer):
+            with patch.object(downloads.urllib.request, "urlopen", return_value=answer):
                 with self.assertRaises(ValueError):
                     DOWNLOAD(path)
             self.assertEqual(os.listdir(os.path.dirname(path)), [])

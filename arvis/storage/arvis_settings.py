@@ -32,6 +32,10 @@ DEFAULTS = {
         "daddy's home": "Welcome home. What are we doing?",
         "i need you": "I'm here. What do you need?"
     },
+    # Only reply to your voice. Say "learn my voice" first. A higher strictness
+    # (up to 10) lets fewer other people through but may ignore you more often.
+    "voice_lock": False,
+    "voice_strictness": 0,
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
     "auto_sleep_minutes": 0,
     # Your city, for "what's the weather?".

@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import threading
@@ -14,7 +15,7 @@ from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
 from arvis.vision import hand_control
-from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels
+from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PracticeDialog
 
 
 class UIEventBridge(QObject):
@@ -167,7 +168,20 @@ def main():
     window.stop_requested.connect(arvis_voice.stop_speaking)
     window.wake_requested.connect(arvis_voice.toggle_awake)
     window.preview_requested.connect(arvis_voice.preview_voice)
+    window.learn_voice_requested.connect(arvis_voice.ask_for_practice)
     window.orb.level_source = arvis_voice.get_sound_levels
+
+    lessons = PracticeDialog(window)
+    lessons.rejected.connect(arvis_voice.cancel_practice)
+
+    def show_practice(step):
+        if step.get("closed"):
+            lessons.hide()  # unlike closing it, this doesn't cancel anything
+            return
+        lessons.update_step(step)
+        if not lessons.isVisible():
+            window.bring_to_front()
+            lessons.show()
 
     def handle_engine_event(event, value):
         if event == "state":
@@ -186,6 +200,10 @@ def main():
             window.add_message("You", value, True)
         elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
+        elif event == "practice":
+            show_practice(json.loads(value))
+        elif event == "stranger":
+            window.footer_status.setText("ARVIS CORE  /  HEARD ANOTHER VOICE")
         elif event == "attention":
             # Flashes the taskbar button if the window is in the background.
             QApplication.alert(window)

@@ -5,14 +5,13 @@ Apache 2.0, 8 MB, downloaded once). They run in OpenCV instead of the MediaPipe
 package, because that package reports usage to Google.
 """
 
-import hashlib
 import math
 import os
-import urllib.request
 import zipfile
 
 import numpy as np
 
+from arvis import downloads
 from arvis.paths import ROOT
 
 MODEL_FILE = os.path.join(ROOT, "arvis_data", "models", "hand_landmarker.task")
@@ -28,17 +27,7 @@ STEADY = [0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18]  # all but the fingertips
 
 
 def download(path=MODEL_FILE):
-    if os.path.isfile(path):
-        return path
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with urllib.request.urlopen(SOURCE, timeout=20) as response:
-        data = response.read(20_000_000)
-    if hashlib.sha256(data).hexdigest() != CHECKSUM:
-        raise ValueError("the hand model did not download correctly")
-    with open(path + ".tmp", "wb") as file:
-        file.write(data)
-    os.replace(path + ".tmp", path)
-    return path
+    return downloads.fetch(SOURCE, path, CHECKSUM)
 
 
 def _centres():

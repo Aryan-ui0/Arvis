@@ -61,6 +61,22 @@ start. Right-click the icon to quit. If you move the ARVIS folder, turn "Start
 with Windows" on again. Started this way there is no terminal, so messages,
 including what you said, go to `arvis_data/arvis.log` until the next start.
 
+## Only your voice
+
+Say "learn my voice", or click **Learn my voice** in Settings. ARVIS shows 30
+short sentences to read, some of them quietly or from further away, which takes
+about three minutes. It asks for up to 10 more if your voice varies a lot. After
+that it only replies to you.
+
+- "Listen to everyone" and "only listen to me" switch it off and on.
+- "Learn more of my voice" adds another round without starting over.
+- "Forget my voice" erases it.
+- **Voice check** in Settings makes it stricter or more relaxed.
+
+If it ignores you, type "listen to everyone"; typing always works. The terminal
+shows how well each voice matched. This keeps the TV and other people from giving
+commands, but it isn't a lock: a good recording of you could fool it.
+
 ## Hand control
 
 Say "turn on hand control" or click the **Hand control** button. The first time,
@@ -114,6 +130,9 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   AI model, it gets the text of what was clicked. ARVIS only clicks and types in
   browsers, never fills in password boxes, and asks before pressing buttons such
   as Buy, Send or Delete. It can be turned off in Settings.
+- **Your voice** is learned and checked on the laptop. ARVIS keeps numbers that
+  describe it in `arvis_data/voiceprint.npz`, not the recordings, and never sends
+  them anywhere.
 - **Hand control** looks at the camera on the laptop only while it is on. Pictures
   are never saved or sent, and the preview is left out of ARVIS's screenshots. Only you can turn it on; the AI model can't.
 - **Web answers** send a short search to search engines, and **the weather** sends

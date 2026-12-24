@@ -31,6 +31,8 @@ from arvis.control.computer_control import (
 from arvis.voice.wakephrases import PhraseListener, match_phrase
 from arvis.voice.wakeword import WakeWordDetector
 from arvis.voice import speech
+from arvis.voice import voiceprint
+from arvis.storage.arvis_settings import save_settings
 
 
 # ==================================================
@@ -296,6 +298,7 @@ CAPABILITIES:
 - When the user asks for something a tool can do, call the tool instead of describing it.
 - Never claim to have opened, closed, searched or changed anything unless the tool result says it worked.
 - Use look_up when an answer depends on recent facts, and never guess them. Say so if the results don't answer the question.
+- You can't learn or check the user's voice yourself. They can say "learn my voice", "only listen to me" or "listen to everyone".
 - You can't turn on the camera. If the user wants to use hand gestures, tell them to say "turn on hand control".
 - If a tool fails or no tool fits the request, say so honestly.
 - Your replies are read aloud, so write plain sentences with no markdown, lists or emoji.
@@ -1316,10 +1319,210 @@ def listen():
 
     samples = get_utterance()
 
-    if samples is None:
+    if samples is None or not is_user(samples):
         return ""
 
     return transcribe_audio(samples)
+
+
+# ==================================================
+# ONLY THE USER'S VOICE
+# ==================================================
+
+voice_model = None
+known_voice = None      # None until the user has practised
+practice = None         # set while the user is practising
+practice_until = 0.0
+forget_until = 0.0
+
+PRACTICE_SECONDS = 120  # without a word, practising ends
+# "Hey Jarvis" is short, so it is judged less strictly than what follows.
+WAKE_LENIENCY = 4
+
+LEARN_VOICE = re.compile(
+    r"(?:learn|train|save|record|recogni[sz]e|remember|practi[cs]e|set up) my voice(?: again)?"
+    r"|voice (?:training|practice|setup)"
+)
+LEARN_MORE = re.compile(r"learn (?:more of my voice|my voice (?:better|more))")
+ONLY_ME = re.compile(
+    r"(?:only|just) (?:listen|reply|respond|talk|answer) (?:only )?to (?:me|my voice)"
+    r"|(?:listen|reply|respond|talk|answer) (?:only|just) to (?:me|my voice)"
+    r"|(?:turn on|enable) (?:the )?voice lock"
+)
+EVERYONE = re.compile(
+    r"(?:listen|reply|respond|talk|answer) to (?:everyone|everybody|anyone|anybody)"
+    r"|(?:turn off|disable) (?:the )?voice lock"
+)
+FORGET_VOICE = re.compile(r"(?:forget|delete|erase) my voice(?:print)?")
+
+
+def load_known_voice():
+
+    global known_voice, voice_model
+
+    try:
+        known_voice = voiceprint.Voiceprint.load()
+        if known_voice and voice_model is None:
+            voice_model = voiceprint.VoiceModel(voiceprint.download())
+    except Exception as error:
+        known_voice = None
+        print("\nVOICE LOCK ERROR:", repr(error))
+
+    if SETTINGS["voice_lock"] and known_voice is None:
+        emit_ui_event(
+            "notice", "I couldn't load your voice, so I'll reply to everyone for now. "
+            "Say \"learn my voice\" to set it up again."
+        )
+
+
+def is_user(samples, leniency=0):
+    """Whether to listen to this. Always true while the voice lock is off."""
+
+    if not SETTINGS["voice_lock"] or known_voice is None or voice_model is None:
+        return True
+
+    try:
+        voice, seconds = voice_model.describe(samples)
+        if voice is None:
+            return False
+        same, score, needed = known_voice.is_user(
+            voice, seconds, SETTINGS["voice_strictness"] - leniency)
+    except Exception as error:
+        print("\nVOICE LOCK ERROR:", repr(error))
+        return True
+
+    print(f"\n[VOICE] {'You' if same else 'Someone else'}: "
+          f"{score:.2f} (needs {needed:.2f}, {seconds:.1f} seconds)")
+    if not same:
+        emit_ui_event("stranger")
+    return same
+
+
+def show_practice(problem="", **more):
+    emit_ui_event("practice", json.dumps({**practice.prompt(), "problem": problem, **more}))
+
+
+def start_practice(more=False):
+
+    global practice, practice_until, voice_model, active
+
+    if not audio_available:
+        say("I need a microphone to learn your voice.")
+        return
+    try:
+        if voice_model is None:
+            emit_ui_event("practice", json.dumps({"loading": True}))
+            voice_model = voiceprint.VoiceModel(voiceprint.download())
+    except Exception as error:
+        print("\nVOICE LOCK ERROR:", repr(error))
+        emit_ui_event("practice", json.dumps({"closed": True}))
+        say("I couldn't download the voice model. Check your internet and try again.")
+        return
+
+    practice = voiceprint.Practice(voice_model, known_voice if more else None)
+    practice_until = time.monotonic() + PRACTICE_SECONDS
+    active = True  # so the microphone is recorded
+    clear_queue(audio_queue)
+    show_practice()
+    emit_idle_state()
+
+
+def ask_for_practice(more=False):
+    window_requests.put(lambda: start_practice(more))
+
+
+def cancel_practice():
+    """The practice window was closed."""
+
+    def cancel():
+        global practice
+        if practice:
+            practice = None
+            clear_queue(audio_queue)
+            print("\n[VOICE] Practice was cancelled. Nothing was changed.")
+
+    window_requests.put(cancel)
+
+
+def practise():
+    """Record one practice sentence. Only the numbers from it are kept."""
+
+    global practice, practice_until, known_voice, last_activity
+
+    last_activity = time.monotonic()
+    samples = get_utterance()
+
+    if practice is None:
+        return
+
+    if samples is None or not microphone_enabled.is_set():
+        if time.monotonic() > practice_until:
+            practice = None
+            emit_ui_event("practice", json.dumps({"closed": True}))
+            say("I stopped the voice practice, because I didn't hear anything.")
+        return
+
+    practice_until = time.monotonic() + PRACTICE_SECONDS
+    # Never sent to Groq: without the laptop's own model this check is skipped.
+    problem = practice.offer(
+        samples, speech_recognizer.transcribe if speech_recognizer else None)
+
+    if not practice.done:
+        show_practice(problem or "")
+        return
+
+    learned, practice = practice.print, None
+    learned.last_heard = time.monotonic()
+    learned.save()
+    known_voice = learned
+    print(f"\n[VOICE] Learned from {len(learned.sentences)} sentences and "
+          f"{len(learned.phrases)} short phrases. Steadiness {learned.steadiness():.2f}")
+    emit_ui_event("practice", json.dumps({"closed": True}))
+    set_voice_lock(True, "Got it, I know your voice now. From now on I'll only reply to you.")
+
+
+def set_voice_lock(on, message):
+
+    SETTINGS["voice_lock"] = on
+    try:
+        save_settings({"voice_lock": on})
+    except (OSError, ValueError) as error:
+        message += f" I couldn't save that for next time, though. {error}"
+    say(message)
+
+
+def handle_voice_command(phrase):
+    """Returns whether the phrase was about the user's voice."""
+
+    global known_voice, forget_until
+
+    if LEARN_MORE.fullmatch(phrase) and known_voice:
+        start_practice(more=True)
+    elif LEARN_VOICE.fullmatch(phrase) or LEARN_MORE.fullmatch(phrase):
+        start_practice()
+    elif ONLY_ME.fullmatch(phrase):
+        if known_voice is None:
+            say("I don't know your voice yet. Say learn my voice first.")
+        else:
+            set_voice_lock(True, "Okay, I'll only reply to your voice.")
+    elif EVERYONE.fullmatch(phrase):
+        set_voice_lock(False, "Okay, I'll reply to everyone.")
+    elif FORGET_VOICE.fullmatch(phrase):
+        if known_voice is None:
+            say("I don't have your voice saved.")
+        elif time.monotonic() > forget_until:
+            forget_until = time.monotonic() + CONFIRM_SECONDS
+            say("That erases what I learned, and I'll reply to everyone. "
+                "Say forget my voice once more to do it.")
+        else:
+            forget_until = 0.0
+            known_voice = None
+            if os.path.exists(voiceprint.PRINT_FILE):
+                os.remove(voiceprint.PRINT_FILE)
+            set_voice_lock(False, "I've forgotten your voice.")
+    else:
+        return False
+    return True
 
 
 # ==================================================
@@ -1428,6 +1631,11 @@ def wait_for_wake_word():
     wake_detector.heard(audio[len(lead):len(lead) + RATE * 6 // 10])
     score = max(score, wake_detector.score)
 
+    if not is_user(audio, WAKE_LENIENCY):
+        reset_wake_word()
+        emit_idle_state()
+        return None
+
     text = transcribe_audio(audio)
     match = WAKE_CONFIRMED.search(text)
     command = None
@@ -1471,7 +1679,8 @@ def check_wake_phrases(frames):
         text = speech_recognizer.transcribe(np.frombuffer(burst, dtype=np.int16))
         phrase = match_phrase(text, SETTINGS["wake_phrases"])
 
-        if phrase and microphone_enabled.is_set():
+        if phrase and microphone_enabled.is_set() \
+                and is_user(np.frombuffer(burst, dtype=np.int16), WAKE_LENIENCY):
             print(f"\n[WAKE WORD] Heard the phrase {phrase!r}.")
             reset_wake_word()
             return text, "", SETTINGS["wake_phrases"][phrase]
@@ -1576,6 +1785,9 @@ def handle_input(text, typed=False):
         )
         return
 
+    if handle_voice_command(phrase):
+        return
+
     result = handle_command(text)
 
     if result is None:
@@ -1621,7 +1833,7 @@ def run_once():
         pass
 
     limit = SETTINGS["auto_sleep_minutes"] * 60
-    if active and limit > 0 and time.monotonic() - last_activity > limit:
+    if active and not practice and limit > 0 and time.monotonic() - last_activity > limit:
         active = False
         reset_wake_word()
         emit_idle_state()
@@ -1641,6 +1853,10 @@ def run_once():
         return
 
     if not audio_available:
+        return
+
+    if practice:
+        practise()
         return
 
     if not active and SETTINGS["wake_word"] != "cloud":
@@ -1748,6 +1964,7 @@ def start_arvis(patient=False):
 
     load_wake_word()
     start_loading_speech()
+    load_known_voice()
 
     print("\nInitializing audio engine...")
 

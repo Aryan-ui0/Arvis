@@ -66,6 +66,7 @@ def greeting(hour):
 class MainWindow(QMainWindow):
     user_message = Signal(str)
     camera_off_requested = Signal()
+    learn_voice_requested = Signal()
     microphone_requested = Signal(bool)
     stop_requested = Signal()
     wake_requested = Signal()
@@ -628,6 +629,7 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         dialog = SettingsDialog(control.SETTINGS, self)
         dialog.preview = self.preview_requested.emit
+        dialog.learn = self.learn_voice_requested.emit
         dialog.exec()
 
     # ==================================================

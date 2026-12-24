@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
 
 from arvis.control import desktop
 from arvis.storage.arvis_settings import save_settings
+from arvis.voice.voiceprint import exists as voiceprint_exists
 
 VOICES = (
     ("Jenny - American, female", "en-US-JennyNeural"),
@@ -27,6 +28,7 @@ class SettingsDialog(QDialog):
         self.settings = settings
         self.path = path
         self.preview = None  # called to hear the chosen voice
+        self.learn = None    # called to start practising
         self.setWindowTitle("ARVIS settings")
         self.setObjectName("settings")
         self.setMinimumWidth(430)
@@ -53,6 +55,9 @@ class SettingsDialog(QDialog):
         self.ease = self._slider(form, "Wakes up", 0, 50, round(60 - settings["wake_threshold"] * 100),
                                  lambda v: "Only when sure" if v < 20 else "Normally" if v < 45 else "Very easily")
 
+        self.strict = self._slider(form, "Voice check", -10, 10, int(settings["voice_strictness"]),
+                                   lambda v: "Relaxed" if v < -3 else "Normal" if v < 4 else "Strict")
+
         self.sleep = QSpinBox()
         self.sleep.setRange(0, 120)
         self.sleep.setSuffix(" quiet minutes")
@@ -72,6 +77,16 @@ class SettingsDialog(QDialog):
         self.browser = QCheckBox("Click, type and scroll in my browser when I ask")
         self.browser.setChecked(settings["browser_control"])
         layout.addWidget(self.browser)
+        self.only_me = QCheckBox("Only reply to my voice")
+        self.only_me.setChecked(settings["voice_lock"] and voiceprint_exists())
+        self.only_me.setEnabled(voiceprint_exists())
+        learn = QPushButton("Learn my voice again" if voiceprint_exists() else "Learn my voice")
+        learn.setObjectName("secondaryButton")
+        learn.clicked.connect(self._learn)
+        row = QHBoxLayout()
+        row.addWidget(self.only_me, 1)
+        row.addWidget(learn)
+        layout.addLayout(row)
         layout.addWidget(self.tray)
         layout.addWidget(self.startup)
 
@@ -124,6 +139,8 @@ class SettingsDialog(QDialog):
             "city": self.city.text().strip(),
             "stay_in_tray": self.tray.isChecked(),
             "browser_control": self.browser.isChecked(),
+            "voice_strictness": self.strict.value(),
+            **({"voice_lock": self.only_me.isChecked()} if self.only_me.isEnabled() else {}),
         }
 
     def _hear(self):
@@ -134,6 +151,11 @@ class SettingsDialog(QDialog):
         })
         if self.preview:
             self.preview()
+
+    def _learn(self):
+        self.reject()
+        if self.learn:
+            self.learn()
 
     def _save(self):
         # Only what was changed here, so values typed into the file stay exact.

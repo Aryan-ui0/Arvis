@@ -5,7 +5,7 @@ from collections import deque
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 CYAN = "#54e7ff"
 GREEN = "#54e6b0"
@@ -457,3 +457,59 @@ class NumberLabels(QWidget):
             p.drawRoundedRect(box, 5, 5)
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, str(number))
         p.end()
+
+
+class PracticeDialog(QDialog):
+    """Shows the sentences to read while ARVIS learns the user's voice."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Teach ARVIS your voice")
+        self.setObjectName("settings")
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 24, 28, 22)
+        layout.setSpacing(14)
+
+        self.count = QLabel()
+        self.count.setObjectName("sectionTitle")
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        self.bar.setStyleSheet(
+            f"QProgressBar {{background: #14283c; border: 0; border-radius: 3px;}}"
+            f"QProgressBar::chunk {{background: {CYAN}; border-radius: 3px;}}")
+        self.note = QLabel()
+        self.note.setObjectName("rowDetail")
+        self.sentence = QLabel()
+        self.sentence.setWordWrap(True)
+        self.sentence.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sentence.setMinimumHeight(110)
+        self.sentence.setStyleSheet("font-size: 23px; font-weight: 600; color: #f4feff;")
+        self.problem = QLabel()
+        self.problem.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.problem.setStyleSheet(f"color: {AMBER}; font-weight: 600;")
+        tip = QLabel("Read it out loud, then wait a second. It goes on by itself. "
+                     "Only you should talk. The recordings are not saved.")
+        tip.setObjectName("rowDetail")
+        tip.setWordWrap(True)
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("secondaryButton")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        for item in (self.count, self.bar, self.note, self.sentence, self.problem, tip):
+            layout.addWidget(item)
+        layout.addWidget(cancel, 0, Qt.AlignmentFlag.AlignRight)
+
+    def update_step(self, step):
+        if step.get("loading"):
+            self.count.setText("GETTING READY")
+            self.sentence.setText("Downloading the voice model, 26 MB...")
+            self.bar.setValue(0)
+            return
+        self.count.setText(f"{step['step']} OF {step['total']}")
+        self.bar.setRange(0, step["total"])
+        self.bar.setValue(step["step"] - 1)
+        self.note.setText(step["note"])
+        self.sentence.setText(f"\u201c{step['text']}\u201d")
+        self.problem.setText(step["problem"])
