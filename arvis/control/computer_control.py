@@ -672,6 +672,58 @@ def browser_key(action):
     return ActionResult(True, "Done.")
 
 
+def _which_tab(name, number):
+    name = re.sub(r"\s+tab$", "", str(name).strip(), flags=re.IGNORECASE)
+    if number == -1:
+        return name, number, "the last tab"
+    return name, number, f"tab {number}" if number else f"the {_short(name)} tab"
+
+
+# Tab titles can be private, so these answers only repeat the user's words.
+
+@_in_browser
+def go_to_tab(name="", number=0):
+    name, number, label = _which_tab(name, int(number))
+    try:
+        browser.go_to_tab(name, number)
+    except browser.NothingFound:
+        return ActionResult(False, f"I couldn't find {label}.")
+    return ActionResult(True, f"Here's {label}.")
+
+
+@_in_browser
+def close_tab(name="", number=0):
+    name, number, label = _which_tab(name, int(number))
+    if not name and not number:
+        browser.shortcut("close tab")
+        return ActionResult(True, "Closed this tab.")
+    try:
+        browser.close_tab(name, number)
+    except browser.NothingFound:
+        return ActionResult(False, f"I couldn't find {label}.")
+    return ActionResult(True, f"Closed {label}.")
+
+
+@_in_browser
+def close_tabs(which, confirmed=False):
+    which = str(which).strip()
+    if which.lower() in ("all", "others"):
+        which = which.lower()
+    try:
+        if confirmed:
+            count = browser.close_chosen()
+            return ActionResult(True, f"Closed {count} tab{'s' if count > 1 else ''}.")
+        count = browser.choose_tabs(which)
+    except browser.NothingFound:
+        return ActionResult(False, "I couldn't find any tabs like that.")
+    what = {"all": "every tab in this window", "others": "every tab except this one"}.get(
+        which, f"the {_short(which)} tabs")
+    return ActionResult(
+        False, f"That closes {what}, {count} in total. Say yes to confirm.",
+        needs_confirmation=True
+    )
+
+
 @_in_browser
 def press_enter():
     browser.shortcut("enter")
@@ -706,6 +758,15 @@ def _gesture(name, amount):
         win.roll(window, amount)
         browser.hide_numbers()
         return "Scrolling up" if amount > 0 else "Scrolling down"
+
+    if name == "next":
+        # A key press, so only if a browser is really in front.
+        try:
+            browser.win.press(browser.BROWSERS, *browser.SHORTCUTS["next tab"])
+        except browser.win.NotInFront:
+            return "Click on your browser first"
+        browser.hide_numbers()
+        return "Next tab"
 
     if name == "volume":
         direction = "up" if amount > 0 else "down"
@@ -1019,6 +1080,9 @@ ACTIONS = {
     "search_page": search_page,
     "type_in_page": type_in_page,
     "browser_key": browser_key,
+    "go_to_tab": go_to_tab,
+    "close_tab": close_tab,
+    "close_tabs": close_tabs,
     "press_enter": press_enter,
     "hand_control": hand_control,
     "camera_off": camera_off,
@@ -1154,6 +1218,20 @@ if SETTINGS["browser_control"]:
               "Type into the text box selected in the browser. Click it first. "
               "This does not send or submit anything.",
               {"text": {"type": "string"}}, ["text"]),
+        _tool("go_to_tab",
+              "Switch to a tab that is already open in the browser. Give words "
+              "from its title, or its number from the left.",
+              {"name": {"type": "string", "description": "e.g. 'YouTube'"},
+               "number": {"type": "integer", "description": "-1 for the last"}}),
+        _tool("close_tab",
+              "Close one browser tab. Without a name or number, the one in use.",
+              {"name": {"type": "string"},
+               "number": {"type": "integer", "description": "-1 for the last"}}),
+        _tool("close_tabs",
+              "Close several browser tabs. The user is asked to confirm.",
+              {"which": {"type": "string",
+                         "description": "'others', 'all', or words in their titles"}},
+              ["which"]),
         _tool("browser_key", "Go back or forward, refresh, or manage browser tabs.",
               {"action": {"type": "string", "enum": BROWSER_KEYS}}, ["action"]),
     ]
@@ -1174,7 +1252,8 @@ def execute_action(name, arguments=None, confirmed=False):
     arguments = dict(arguments or {})
     # Confirmation can only come from the user, never from the model.
     arguments.pop("confirmed", None)
-    if confirmed and name in ("close_application", "forget_fact", "click_item"):
+    if confirmed and name in (
+            "close_application", "forget_fact", "click_item", "close_tabs"):
         arguments["confirmed"] = True
 
     try:
@@ -1284,8 +1363,49 @@ _KEY_PHRASES = {
 }
 
 
+def _tab_command(lowered):
+    """Understand things like 'go to the YouTube tab' and 'close tab 3'."""
+
+    if _SECOND_REQUEST.search(lowered):
+        return None
+
+    match = re.fullmatch(
+        r"close (?:(all)(?: (?:of )?(?:the |my )?(?:browser |open )?tabs)"
+        r"|(?:all )?(?:the |my )?(other|others|rest)(?: of (?:the |my )?)?(?: ?tabs)?"
+        r"|(?:all )?(?:the |my )?(.+?) tabs)", lowered
+    )
+    if match:
+        which = "all" if match.group(1) else "others" if match.group(2) else match.group(3)
+        if which == "all" or "tab" in lowered:
+            return execute_action("close_tabs", {"which": which})
+
+    match = re.fullmatch(
+        r"(?:(close)|(?:go(?: back)? to|switch to|change to|open|show(?: me)?|take me to))"
+        r" (?:the |my )?(?:tab (?:number )?(\w+)|(.+?) tab)", lowered
+    ) or re.fullmatch(r"()tab (?:number )?(\w+)()", lowered)
+    if not match:
+        return None
+    action = "close_tab" if match.group(1) else "go_to_tab"
+    word = match.group(2)
+    if word:
+        number = int(word) if word.isdigit() else {**_NUMBERS, "to": 2, "too": 2, "for": 4}.get(word)
+        return execute_action(action, {"number": number}) if number else None
+    name = match.group(3)
+    if name in _PLACES:
+        return execute_action(action, {"number": _PLACES[name]})
+    if name in ("current", "this", "that"):
+        return execute_action(action) if action == "close_tab" else None
+    if name in ("a", "another", "new", "a new", "next", "previous", "other"):
+        return None
+    return execute_action(action, {"name": name})
+
+
 def _browser_command(command, lowered):
     """Understand things like 'click the third link' and 'scroll down'."""
+
+    # "Tab" is often heard as "tap".
+    command = re.sub(r"(?<=\w )tap(s?)\b(?! on\b)", r"tab\1", command, flags=re.IGNORECASE)
+    lowered = command.lower()
 
     match = re.fullmatch(
         r"scroll(?: (?:the |this )?(?:page|down page))?(?: (?:to |all the way )?(?:the )?"
@@ -1301,6 +1421,10 @@ def _browser_command(command, lowered):
     for pattern, key in _KEY_PHRASES.items():
         if re.fullmatch(pattern, lowered):
             return execute_action("browser_key", {"action": key})
+
+    result = _tab_command(lowered)
+    if result:
+        return result
 
     if re.fullmatch(r"(?:show|label)(?: me)?(?: the| all)?(?: link)? (?:numbers|links)", lowered):
         return execute_action("show_numbers")

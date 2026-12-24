@@ -12,6 +12,8 @@ import numpy as np
 LOOKS, NEEDED = 5, 3  # a shape counts when it is in 3 of the last 5 pictures
 HOLD_PALM = 0.6       # more seconds, held still
 HOLD_FIST = 0.4
+HOLD_THREE = 0.3
+NEXT_TAB_EVERY = 1.2   # seconds, while three fingers stay up
 HOLD_PALM_AFTER_ACTING = 1.5  # opening your hand is how you stop scrolling
 STILL = 0.5           # palms
 TOO_FAST = 4          # palms per second
@@ -22,11 +24,12 @@ VOLUME_STEP = 0.15    # palms for each 2%
 SMALLEST = 0.05       # a palm smaller than this part of the picture is too far away
 
 NAMES = {
-    "one": "One finger", "two": "Two fingers", "palm": "Open palm",
+    "one": "One finger", "two": "Two fingers", "three": "Three fingers",
+    "palm": "Open palm",
     "pinch": "Pinch", "fist": "Fist", "far": "Move your hand closer",
     "tilted": "Hold your hand upright", "other": "I see your hand",
 }
-GESTURES = ("one", "two", "palm", "pinch", "fist")
+GESTURES = ("one", "two", "three", "palm", "pinch", "fist")
 
 
 def shape_of(points, width, spatial=None):
@@ -56,6 +59,8 @@ def shape_of(points, width, spatial=None):
         return "palm" if far(4, 5) > 0.35 * palm else "other"
     if out == [True, True, False, False]:
         return "two"
+    if out == [True, True, True, False]:
+        return "three"
     if out == [True, False, False, False]:
         return "one"
     if not any(out) and far(4, 5) < 0.8 * palm:
@@ -78,7 +83,8 @@ class Gestures:
         self.acted = -10.0
 
     def update(self, points, width, now, spatial=None):
-        """Return what to do: ("scroll" or "volume", steps), ("pause", 0), ("stop", 0)."""
+        """Return what to do: ("scroll" or "volume", steps),
+        ("next", 0), ("pause", 0), ("stop", 0)."""
         passed = 0.0 if self.time is None else min(now - self.time, 0.3)
         if self.time is not None and now - self.time > 1:
             self.recent.clear()
@@ -100,7 +106,7 @@ class Gestures:
 
         shape, times = Counter(self.recent).most_common(1)[0]
         if times >= NEEDED and shape != self.shape:
-            if self.shape in ("one", "two", "pinch"):
+            if self.shape in ("one", "two", "three", "pinch"):
                 self.acted = now
             self.shape = shape
             self.since, self.start = now, self.place
@@ -118,6 +124,12 @@ class Gestures:
             self.owed += rate * passed
             steps, self.owed = int(self.owed), self.owed % 1
             return [("scroll", steps if seen == "one" else -steps)] if steps else []
+
+        if seen == "three":
+            if now - self.since < HOLD_THREE:
+                return []
+            self.since = now + NEXT_TAB_EVERY - HOLD_THREE
+            return [("next", 0)]
 
         if seen in ("palm", "fist"):
             if float(np.linalg.norm(self.place - self.start)) > STILL * palm:

@@ -184,6 +184,121 @@ class BrowserTests(unittest.TestCase):
             self.assertIsNone(self.do(text), text)
         self.assertEqual((self.clicked, self.typed), ([], []))
 
+    def open_tabs(self, *names, current=0, works=True):
+        """A pretend browser that really switches and closes tabs."""
+        state = {"open": [], "current": None}
+
+        def tab(name):
+            spot = MagicMock(left=10, top=5, right=110, bottom=30)
+            made = MagicMock(CurrentBoundingRectangle=spot)
+            made.GetCurrentPropertyValue = lambda number: state["current"] is made
+            made.title = name
+            return made
+
+        state["open"] = [tab(name) for name in names]
+        state["current"] = state["open"][current]
+        on_page = [element("Reviews", browser.TAB, 300)]
+        page = browser._page(None, None)
+
+        def fetch(automation, part, wanted=None):
+            if part is page:
+                return on_page
+            return [(t, t.title, browser.TAB,
+                     MagicMock(left=i * 100, top=5, right=i * 100 + 90, bottom=30), None, 0)
+                    for i, t in enumerate(state["open"])] + on_page
+
+        def ability(item, number, interface):
+            if number == browser.SELECT and works and item.element in state["open"]:
+                return MagicMock(Select=lambda: state.update(current=item.element))
+            return None
+
+        def press(programs, *keys):
+            self.pressed.append(keys)
+            if keys == browser.SHORTCUTS["close tab"]:
+                place = state["open"].index(state["current"])
+                state["open"].remove(state["current"])
+                state["current"] = (state["open"][max(0, place - 1)] if state["open"] else None)
+
+        for name, value in (("_fetch", fetch), ("_ability", ability)):
+            patcher = patch.object(browser, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (("press", press), ("wait", lambda check, seconds: check())):
+            patcher = patch.object(browser.win, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return lambda: ([t.title for t in state["open"]],
+                        state["current"] and state["current"].title)
+
+    NAMES = ("Inbox (3) - Gmail", "Lofi beats - YouTube", "GitHub", "Cats - YouTube")
+
+    def test_go_to_a_tab(self):
+        now = self.open_tabs(*self.NAMES)
+        for text, title in (
+            ("go to the YouTube tab", "Lofi beats - YouTube"),
+            ("switch to the youtube tab", "Cats - YouTube"),  # the next one that fits
+            ("switch to tab 3", "GitHub"), ("tab one", "Inbox (3) - Gmail"),
+            ("open the second tab", "Lofi beats - YouTube"),
+            ("go to the last tab", "Cats - YouTube"), ("go to tab to", "Lofi beats - YouTube"),
+            ("Jarvis, show me the gmail tap please", "Inbox (3) - Gmail"),
+        ):
+            result = self.do(text)
+            self.assertTrue(result.ok, text)
+            self.assertEqual(now(), (list(self.NAMES), title), text)
+            self.assertNotIn("Inbox", result.message)  # titles stay private
+        for text in ("go to the netflix tab", "go to tab 9", "go to the reviews tab"):
+            self.assertFalse(self.do(text).ok, text)
+        self.assertEqual(self.pressed, [])
+
+    def test_close_a_tab(self):
+        now = self.open_tabs(*self.NAMES, current=2)
+        self.assertEqual(self.do("close the gmail tab").message, "Closed the gmail tab.")
+        self.assertEqual(now(), (list(self.NAMES[1:]), "GitHub"))  # still where they were
+        self.assertTrue(self.do("close tab 3").ok)
+        self.assertEqual(now(), (["Lofi beats - YouTube", "GitHub"], "GitHub"))
+        self.assertFalse(self.do("close the netflix tab").ok)
+        self.assertTrue(self.do("close this tap").ok)
+        self.assertEqual(now()[0], ["Lofi beats - YouTube"])
+
+    def test_closes_nothing_if_it_cannot_switch(self):
+        now = self.open_tabs(*self.NAMES, works=False)
+        self.assertFalse(self.do("close the github tab").ok)
+        self.assertEqual(now()[0], list(self.NAMES))
+        self.assertEqual(self.pressed, [])
+
+    def test_closing_several_needs_a_yes(self):
+        for text, count, left in (
+            ("close other tabs", 3, ["GitHub"]), ("close all the other tabs", 3, ["GitHub"]),
+            ("close all youtube tabs", 2, ["Inbox (3) - Gmail", "GitHub"]),
+            ("close all tabs", 4, []),
+        ):
+            now = self.open_tabs(*self.NAMES, current=2)
+            result = self.do(text)
+            self.assertTrue(result.needs_confirmation, text)
+            self.assertIn(f"{count} in total", result.message)
+            self.assertEqual(now()[0], list(self.NAMES))
+            self.assertTrue(control.execute_action(*result.action, confirmed=True).ok)
+            self.assertEqual(now(), (left, "GitHub" if left else None), text)
+            # One yes is only good once.
+            self.assertFalse(control.execute_action(*result.action, confirmed=True).ok)
+        now = self.open_tabs(*self.NAMES)
+        self.assertTrue(control.execute_action(
+            "close_tabs", {"which": "all", "confirmed": True}).needs_confirmation)
+        self.assertEqual(now()[0], list(self.NAMES))
+
+    def test_other_tab_sentences(self):
+        now = self.open_tabs(*self.NAMES)
+        win = browser.win
+        for text, keys in (("open a new tab", (win.CTRL, ord("T"))),
+                           ("next tab", (win.CTRL, win.TAB)),
+                           ("go to the previous tab", (win.CTRL, win.SHIFT, win.TAB)),
+                           ("reopen the last tab", (win.CTRL, win.SHIFT, ord("T")))):
+            self.assertTrue(self.do(text).ok, text)
+            self.assertEqual(self.pressed[-1], keys, text)
+        for text in ("close the youtube tab and open gmail", "what is a tab", "open another tab"):
+            self.assertIsNone(self.do(text), text)
+        self.assertEqual(now()[0], list(self.NAMES))
+
     def test_labels_land_on_the_right_spot(self):
         from PySide6.QtWidgets import QApplication
         from arvis.window.ui_widgets import NumberLabels

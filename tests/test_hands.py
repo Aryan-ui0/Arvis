@@ -28,7 +28,7 @@ WIDTH = 640
 
 def hand(shape, x=320, y=300, palm=80, turned=0):
     """The 21 points of an upright hand. y is where the wrist is."""
-    out = {"palm": "1111", "two": "1100", "pinch": "0111", "fist": "0000", "one": "1000"}[shape]
+    out = {"palm": "1111", "two": "1100", "pinch": "0111", "fist": "0000", "one": "1000", "three": "1110"}[shape]
     points = [(0, 0), (-0.35, -0.2), (-0.6, -0.45), (-0.8, -0.65), (-0.95, -0.85)]
     for finger, up in enumerate(out):
         side = -0.35 + finger * 0.23
@@ -61,7 +61,7 @@ class GestureTests(unittest.TestCase):
         return totals
 
     def test_shapes(self):
-        for shape in ("one", "palm", "two", "pinch", "fist"):
+        for shape in ("one", "palm", "two", "three", "pinch", "fist"):
             for palm in (45, 80, 140):
                 for turned in (-25, 0, 25):
                     self.assertEqual(shape_of(hand(shape, palm=palm, turned=turned), WIDTH),
@@ -116,6 +116,15 @@ class GestureTests(unittest.TestCase):
             now += 0.2
             total += sum(n for _, n in self.gestures.update(hand("one"), WIDTH, now))
         self.assertGreater(total, 8)
+
+    def test_three_fingers_change_tab(self):
+        self.assertEqual(self.show(0.4, "three"), {})
+        self.assertEqual(self.show(0.4, "three"), {"next": 1})
+        self.assertEqual(self.show(2.6, "three"), {"next": 2})
+        # Opening the whole hand passes through three fingers.
+        self.show(0.5, None)
+        self.show(0.3, "three")
+        self.assertEqual(self.show(0.5, "palm"), {})
 
     def test_volume_follows_the_hand(self):
         self.show(0.5, "pinch", 300)
@@ -251,6 +260,15 @@ class HandControlTests(unittest.TestCase):
             front.side_effect = win.NotInFront
             self.assertIn("Click on the window", control._gesture("scroll", 1))
         self.assertEqual(rolled, [(3, -3), (3, 2)])
+
+    def test_next_tab_only_in_a_browser(self):
+        win = control.browser.win
+        with patch.object(win, "press") as press:
+            self.assertEqual(control._gesture("next", 0), "Next tab")
+            press.assert_called_once_with(control.browser.BROWSERS, win.CTRL, win.TAB)
+            press.side_effect = win.NotInFront
+            self.assertIn("Click on your browser", control._gesture("next", 0))
+        self.assertIsNone(control._gesture("close", 0))
 
     def test_every_way_to_turn_it_off(self):
         for text in ("turn off hand control", "Turn of hand control.", "turn off and control",

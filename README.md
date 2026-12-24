@@ -28,6 +28,7 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - Copy some text or an error, then say "explain this"
 - In your browser: "click the third link", "click Sign in", "scroll down",
   "go back", "new tab", "search this site for shoes", "type hello"
+- "Go to the YouTube tab", "tab 3", "close the Gmail tab", "close other tabs"
 - "Show numbers" labels everything it can click; then say "click 12"
 - "Turn on hand control", then use your hand in front of the camera (see below)
 - "What's this error?" or "explain the code on my screen"
@@ -70,6 +71,7 @@ shape for a moment.
 |---|---|
 | One finger up | Scrolls up, faster the longer you hold it |
 | Two fingers up | Scrolls down |
+| Three fingers up | Next browser tab, again every second |
 | Open palm, held still for a second | Play or pause |
 | Thumb and first finger touching, other fingers up, then move up or down | Volume |
 | Fist | Stops ARVIS talking |
