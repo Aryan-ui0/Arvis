@@ -216,11 +216,30 @@ class PointerTests(unittest.TestCase):
         self.assertEqual(len(self.clicks()), 1)
         np.testing.assert_allclose(self.clicks()[0], aimed, atol=0.005)
 
-    def test_holding_a_pinch_clicks_once(self):
+    def test_a_click_happens_on_letting_go(self):
         self.show(1)
         self.show(0.2, closed=(0, 1))
-        self.show(2, closed=(1, 1))
+        self.show(0.4, closed=(1, 1))
+        self.assertEqual(self.clicks(), [])
+        self.show(0.2, closed=(1, 0))
         self.assertEqual(len(self.clicks()), 1)
+        # Held for long, it was something else.
+        self.show(1)
+        self.show(2, closed=(1, 1))
+        self.show(1)
+        self.assertEqual(len(self.clicks()), 1)
+
+    def test_closing_or_lowering_the_hand_is_not_a_click(self):
+        self.show(1)
+        self.show(0.4, closed=(0, 1))
+        self.show(0.6, shape="fist")
+        self.show(1)
+        self.show(0.2, closed=(0, 1))
+        self.show(0.6, points=False)
+        self.show(1)
+        self.show(0.3, (320, 200), (320, 330), closed=(0, 1))
+        self.show(0.3, (320, 330), closed=(1, 0))
+        self.assertEqual(self.clicks(), [])
 
     def test_double_click_stays_on_one_spot(self):
         self.show(1)
@@ -395,6 +414,8 @@ class HandControlTests(unittest.TestCase):
             self.points = pointing(320, 200)
             self.wait(lambda: len(moves) > 15)
             self.points = pointing(320, 200, closed=1)
+            time.sleep(0.4)
+            self.points = pointing(320, 200)
             self.wait(lambda: clicks)
             self.assertIn("Click!", self.shown)
             # Off means back to gestures, with the camera still on.

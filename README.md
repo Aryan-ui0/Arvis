@@ -16,11 +16,17 @@ A voice and text assistant for Windows. Say "Hey Jarvis" or type.
 - Answer questions about recent things by searching the web: "who won the
   match?", "what are the top news stories today?"
 - "What's the weather?" (set your city in Settings) or "weather in Delhi"
-- Open apps, websites and folders, and search Google
+- Open any app in your Start menu, websites and folders, and search Google or YouTube
 - Close apps, but only after you say yes
-- Volume, media keys, and CPU, memory and battery levels
+- "Volume 50", "turn it down a bit", "brightness 70", "next song"
+- "What time is it?", "how much battery do I have?"
+- "Minimise the window", "show desktop", "lock my laptop"
+- "Shut down the laptop", "restart" or "put the laptop to sleep", after you say yes.
+  Then "cancel shutdown" within 20 seconds stops it
+- "Stop" or "be quiet" makes it quiet, and "say that again" repeats the last answer
 - "Take a screenshot" (saved in Pictures > ARVIS Screenshots)
-- "Remind me in 20 minutes to drink water", "set a timer for 5 minutes"
+- "Remind me in 20 minutes to drink water", "set a timer for 5 minutes",
+  "remind me to call mom at 5 pm", "wake me up at 7"
 - "Play Believer on Spotify" (works without Premium; Spotify comes to the front
   for a moment, so don't type until it starts) or "play Believer on YouTube"
 - "Open my UniLoop project" (opens it in VS Code)
@@ -106,7 +112,7 @@ where you are pointing.
 | Your hand | What happens |
 |---|---|
 | One finger up | Moves the pointer |
-| Touch that finger with your thumb | Clicks. Twice quickly is a double click |
+| Touch that finger with your thumb and let go | Clicks. Twice quickly is a double click |
 | Two fingers up, or three | Scrolls down, or up |
 | Open palm | Rests the pointer |
 
@@ -132,7 +138,8 @@ Copy `arvis_settings.example.json` to `arvis_settings.json`, edit it and restart
 
 ## Privacy
 
-The AI model runs on Groq, and the voice comes from Microsoft.
+The AI model runs on Groq, and the voice comes from Microsoft. Without internet,
+ARVIS uses the plainer voice built into Windows, and direct commands still work.
 
 - **Your voice stays on the laptop.** "Hey Jarvis" and everything after it are
   recognised here. Only the text of what you said is sent to Groq. The first
@@ -154,8 +161,7 @@ The AI model runs on Groq, and the voice comes from Microsoft.
 - **Web answers** send a short search to search engines, and **the weather** sends
   the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until
-  you say "go to sleep". Set `auto_sleep_minutes` in `arvis_settings.json` to
-  do this automatically.
+  you say "go to sleep", or after 5 quiet minutes. Change that in Settings.
 - **Slow or old laptop?** The speech model uses about 1 GB of memory. Set
   `"speech": "cloud"` to use Groq instead, which has a daily limit.
 - **Low on space?** Set `"speech_model_folder": "D:/arvis_models"` to keep the
@@ -182,6 +188,13 @@ like a password or key, but it can't recognise every one.
 | `tests/` | Automatic checks |
 | `extras/` | Old files ARVIS doesn't use |
 | `arvis_settings.json`, `.env`, `arvis_data/` | Your settings, keys and data. Not on GitHub |
+
+## Groq's free limit
+
+Groq's free plan has a limit per minute and per day. ARVIS answers common
+commands itself, which uses none of it. For the rest, the terminal shows a line
+such as `[GROQ] 3100 tokens, 2700 of them reused for free`. Only the tokens that
+weren't reused count.
 
 ## Tests
 

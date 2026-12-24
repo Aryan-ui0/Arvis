@@ -37,7 +37,7 @@ DEFAULTS = {
     "voice_lock": False,
     "voice_strictness": 0,
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
-    "auto_sleep_minutes": 0,
+    "auto_sleep_minutes": 5,
     # Your city, for "what's the weather?".
     "city": "",
     # The Gemini model used when Groq's free limit is used up. It needs a

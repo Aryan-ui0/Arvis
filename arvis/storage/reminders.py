@@ -34,8 +34,11 @@ def describe_time(moment):
 
 
 def next_time(clock):
-    """The next time the clock shows HH:MM."""
-    wanted = datetime.strptime(clock.strip(), "%H:%M")
+    """The next time the clock shows HH:MM. Or an exact YYYY-MM-DD HH:MM."""
+    clock = clock.strip().replace("T", " ")
+    if " " in clock:
+        return datetime.strptime(clock, "%Y-%m-%d %H:%M").timestamp()
+    wanted = datetime.strptime(clock, "%H:%M")
     now = datetime.now()
     when = now.replace(hour=wanted.hour, minute=wanted.minute, second=0, microsecond=0)
     if when <= now:
@@ -61,6 +64,11 @@ class Reminders:
             return []
         except (OSError, ValueError, TypeError, KeyError) as error:
             print("\n[REMINDERS] Couldn't read saved reminders:", error)
+            # Keep the damaged file, so nothing is lost when a new one is saved.
+            try:
+                os.replace(self.path, self.path + ".damaged")
+            except OSError:
+                pass
             return []
 
     def _save(self):

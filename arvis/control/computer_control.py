@@ -16,7 +16,7 @@ import time
 import urllib.request
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import quote, quote_plus, urlsplit
 
 try:
@@ -24,7 +24,9 @@ try:
 except ImportError:
     psutil = None
 
+from arvis.control import apps
 from arvis.control import browser
+from arvis.control import laptop
 from arvis.storage import memory as memory_tools
 from arvis.storage import reminders as reminder_tools
 from arvis.control import spotify
@@ -196,7 +198,14 @@ def open_application(name):
     name = _app_name(name)
 
     if name not in APPLICATIONS:
-        return ActionResult(False, f"I don't have {name} on my list of apps.")
+        found = apps.find(name)
+        if not found:
+            return ActionResult(False, f"I couldn't find an app called {name} in your Start menu.")
+        try:
+            apps.start(found[1])
+        except OSError:
+            return ActionResult(False, f"Windows couldn't open {found[0]}.")
+        return ActionResult(True, f"Opened {found[0]}.")
 
     if name == "vs code":
         path = find_vscode()
@@ -283,6 +292,15 @@ def open_website(site):
     return ActionResult(False, "I couldn't open a browser.")
 
 
+def search_youtube(query):
+    query = str(query).strip()
+    if not query:
+        return ActionResult(False, "What should I search for?")
+    if _open_url("https://www.youtube.com/results?search_query=" + quote_plus(query)):
+        return ActionResult(True, f"Here's YouTube for {query}.")
+    return ActionResult(False, "I couldn't open a browser.")
+
+
 def web_search(query):
     query = str(query).strip()
     if not query:
@@ -335,8 +353,15 @@ def open_folder(name):
 
 def change_volume(direction, percent=10):
     direction = str(direction).lower().strip()
+    if direction == "set":
+        # Windows has no key for this, so go to zero and count up from there.
+        steps = max(0, min(100, int(percent))) // 2
+        _press_key(VOLUME_KEYS["down"], times=50)
+        _press_key(VOLUME_KEYS["up"], times=steps)
+        return ActionResult(True, f"Volume is at {steps * 2} percent.")
+
     if direction not in VOLUME_KEYS:
-        return ActionResult(False, "I can turn the volume up or down, or mute it.")
+        return ActionResult(False, "I can turn the volume up or down, set it, or mute it.")
 
     if direction in ("mute", "unmute"):
         # Windows only offers one key, which switches between the two.
@@ -358,6 +383,88 @@ def control_media(action):
         "next": "Skipped to the next track.",
         "previous": "Went back a track.",
     }[action])
+
+
+def change_brightness(level=None, change=0):
+    try:
+        level = laptop.set_brightness(level, change)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"\n[BRIGHTNESS] {error!r}")
+        return ActionResult(False, "I can't change the brightness of this screen.")
+    return ActionResult(True, f"Brightness is at {level} percent.")
+
+
+def move_window(how):
+    if how == "desktop":
+        laptop.show_desktop()
+        return ActionResult(True, "Here's your desktop.")
+    if how not in ("minimise", "maximise"):
+        return ActionResult(False, "I can minimise or maximise a window, or show the desktop.")
+    if laptop.change_window(how):
+        return ActionResult(True, "Done.")
+    return ActionResult(False, "There's no window in front.")
+
+
+def laptop_power(action, confirmed=False):
+    """Only for the user's own words. The model can't use it."""
+
+    if action == "lock":
+        if laptop.lock():
+            return ActionResult(True, "Locked.")
+        return ActionResult(False, "Windows wouldn't let me lock the laptop.")
+    if action == "cancel":
+        if laptop.cancel_shut_down():
+            return ActionResult(True, "Okay, the laptop stays on.")
+        return ActionResult(False, "It wasn't about to shut down.")
+
+    names = {"shut down": "shuts down", "restart": "restarts", "sleep": "puts to sleep"}
+    if action not in names:
+        return ActionResult(False, "I can lock, sleep, restart or shut down the laptop.")
+    if not confirmed:
+        return ActionResult(
+            False, f"That {names[action]} the laptop. Say yes to confirm.",
+            needs_confirmation=True
+        )
+    if action == "sleep":
+        if laptop.sleep():
+            return ActionResult(True, "Welcome back.")
+        return ActionResult(False, "Windows wouldn't let me put the laptop to sleep.")
+    if laptop.shut_down(restart=action == "restart"):
+        return ActionResult(
+            True, f"The laptop {names[action]} in {laptop.SHUTDOWN_SECONDS} seconds. "
+            "Say cancel shut down to stop it."
+        )
+    return ActionResult(False, "Windows wouldn't let me do that.")
+
+
+def tell_time(what="time"):
+    now = datetime.now()
+    if what == "date":
+        return ActionResult(True, f"It's {now.strftime('%A')}, {now.day} {now.strftime('%B %Y')}.")
+    return ActionResult(True, f"It's {now.strftime('%I:%M %p').lstrip('0')}.")
+
+
+def battery_level():
+    battery = psutil.sensors_battery() if psutil else None
+    if not battery:
+        return ActionResult(False, "I can't see a battery.")
+    text = f"The battery is at {battery.percent:.0f} percent"
+    if battery.power_plugged:
+        return ActionResult(True, text + ", and it's plugged in.")
+    if 0 < battery.secsleft < 86400:
+        minutes = battery.secsleft // 60
+        text += f", with about {reminder_tools.describe_duration(max(1, minutes))} left"
+    return ActionResult(True, text + ".")
+
+
+def list_abilities():
+    return ActionResult(
+        True, "I can open and close apps, websites, folders and projects. I can play music, "
+        "change the volume and brightness, set timers and reminders, take screenshots, and "
+        "tell you the weather or the news. In your browser I can click, scroll, type and "
+        "switch tabs. I can also look at your screen, explain what you copied, remember "
+        "things, and follow your hand with the camera. Or just ask me anything."
+    )
 
 
 def system_status():
@@ -961,6 +1068,8 @@ def set_reminder(message="", minutes=None, at=None):
             due = reminder_tools.next_time(str(at))
         except ValueError:
             return ActionResult(False, "I didn't understand that time.")
+        if not 0 < due - time.time() <= reminder_tools.MAX_MINUTES * 60:
+            return ActionResult(False, "That has to be within the next 30 days.")
         when = reminder_tools.describe_time(due)
         length = None
     else:
@@ -1104,6 +1213,13 @@ ACTIONS = {
     "get_weather": get_weather,
     "open_folder": open_folder,
     "change_volume": change_volume,
+    "change_brightness": change_brightness,
+    "move_window": move_window,
+    "laptop_power": laptop_power,
+    "tell_time": tell_time,
+    "battery_level": battery_level,
+    "list_abilities": list_abilities,
+    "search_youtube": search_youtube,
     "control_media": control_media,
     "system_status": system_status,
     "take_screenshot": take_screenshot,
@@ -1151,8 +1267,9 @@ def _tool(name, description, properties=None, required=()):
 
 
 TOOLS = [
-    _tool("open_application", "Open an app on the user's laptop.",
-          {"name": {"type": "string", "enum": list(APPLICATIONS)}}, ["name"]),
+    _tool("open_application", "Open any app installed on the user's laptop.",
+          {"name": {"type": "string", "description": "e.g. 'Discord' or 'VS Code'"}},
+          ["name"]),
     _tool("close_application",
           "Close an app. The user is asked to confirm before it happens.",
           {"name": {"type": "string", "enum": list(CLOSEABLE)}}, ["name"]),
@@ -1176,11 +1293,18 @@ TOOLS = [
                      "description": "A city. Leave out for the user's own city."}}),
     _tool("open_folder", "Open one of the user's folders.",
           {"name": {"type": "string", "enum": list(FOLDERS)}}, ["name"]),
-    _tool("change_volume", "Turn the volume up or down, or toggle mute.",
-          {"direction": {"type": "string", "enum": list(VOLUME_KEYS)},
+    _tool("change_volume", "Turn the volume up or down, set it, or toggle mute.",
+          {"direction": {"type": "string", "enum": ["set", *VOLUME_KEYS]},
            "percent": {"type": "integer",
-                       "description": "How much to change it by, 2-100. Default 10."}},
+                       "description": "The new level for set. Otherwise how much to "
+                                      "change it by. Default 10."}},
           ["direction"]),
+    _tool("change_brightness", "Change how bright the laptop's screen is.",
+          {"level": {"type": "integer", "description": "The new level, 5-100"},
+           "change": {"type": "integer",
+                      "description": "Or how much to change it by, e.g. -20"}}),
+    _tool("move_window", "Minimise or maximise the window in front, or show the desktop.",
+          {"how": {"type": "string", "enum": ["minimise", "maximise", "desktop"]}}, ["how"]),
     _tool("control_media", "Play, pause or skip whatever is playing.",
           {"action": {"type": "string", "enum": list(MEDIA_KEYS)}}, ["action"]),
     _tool("system_status", "Get current CPU, memory and battery levels."),
@@ -1201,7 +1325,9 @@ TOOLS = [
           {"message": {"type": "string",
                        "description": "What to remind about. Leave out for a plain timer."},
            "minutes": {"type": "number", "description": "Minutes from now"},
-           "at": {"type": "string", "description": "24-hour local time, HH:MM"}}),
+           "at": {"type": "string",
+                  "description": "24-hour local time, HH:MM for the next time it is "
+                                 "then, or YYYY-MM-DD HH:MM for another day"}}),
     _tool("list_reminders", "List the timers and reminders that are set."),
     _tool("cancel_reminder", "Cancel a timer or reminder.",
           {"which": {"type": "string",
@@ -1229,7 +1355,7 @@ TOOLS = [
 ]
 
 # The model may not use these, even if it asks. Only the user's own words can.
-USER_ONLY = {"press_enter", "hand_control", "finger_mouse"}
+USER_ONLY = {"press_enter", "hand_control", "finger_mouse", "laptop_power"}
 
 if SETTINGS["browser_control"]:
     TOOLS += [
@@ -1289,7 +1415,8 @@ def execute_action(name, arguments=None, confirmed=False):
     # Confirmation can only come from the user, never from the model.
     arguments.pop("confirmed", None)
     if confirmed and name in (
-            "close_application", "forget_fact", "click_item", "close_tabs"):
+            "close_application", "forget_fact", "click_item", "close_tabs",
+            "laptop_power"):
         arguments["confirmed"] = True
 
     try:
@@ -1351,11 +1478,103 @@ _UNITS = {"second": 1 / 60, "sec": 1 / 60, "minute": 1, "min": 1, "hour": 60, "h
 _LENGTH = r"(\d+(?:\.\d+)?)[\s-]*(second|sec|minute|min|hour|hr)s?"
 
 
+_COUNTS = {word: number for number, word in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen".split()
+)}
+_TENS = {word: 10 * number for number, word in enumerate(
+    "twenty thirty forty fifty sixty seventy eighty ninety".split(), 2
+)}
+_NUMBER_WORDS = re.compile(
+    rf"\b(?:({'|'.join(_TENS)})(?:[\s-]({'|'.join(list(_COUNTS)[1:10])}))?"
+    rf"|({'|'.join(_COUNTS)}))\b(?=[\s-]+(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|"
+    r"percent|a\.?m\b|p\.?m\b|o'?clock)|\s*$|\s*%)", re.IGNORECASE
+)
+
+
+def _digits(text):
+    """Speech recognition often writes "five minutes". Only counts are changed."""
+
+    def number(match):
+        tens, ones, small = match.groups()
+        if small:
+            return str(_COUNTS[small.lower()])
+        return str(_TENS[tens.lower()] + (_COUNTS[ones.lower()] if ones else 0))
+
+    text = re.sub(r"\bhalf an hour\b", "30 minutes", text, flags=re.IGNORECASE)
+    text = re.sub(r"\ban? (?=(?:minute|hour)\b)", "1 ", text, flags=re.IGNORECASE)
+    return _NUMBER_WORDS.sub(number, text)
+
+
+_DAY = r"today|tomorrow|tonight|in the (?:morning|afternoon|evening)|at night"
+_AT = (rf"(?:(?P<before>{_DAY})\s+)?(?:at|for)\s+(?P<hour>\d{{1,2}})(?:[:.](?P<minute>\d\d))?"
+       r"\s*(?P<half>[ap]\.?m\b\.?|o'?clock)?"
+       rf"(?:\s+(?P<after>(?:tomorrow )?(?:{_DAY})))?")
+
+
+def _clock_command(command):
+    """Understand 'remind me at 5 pm to call mom' and 'wake me up at 7'."""
+    match = None
+    for pattern in (
+        rf"remind me\s+{_AT}\s+(?:to|that|about)\s+(?P<message>.+)",
+        rf"remind me\s+(?:to|that|about)\s+(?P<message>.+?)\s+{_AT}",
+        rf"(?:set|start)\s+(?:an?\s+)?alarm\s+{_AT}",
+        rf"(?P<wake>wake me(?: up)?)\s+{_AT}",
+    ):
+        match = re.fullmatch(pattern, command, re.IGNORECASE)
+        if match:
+            break
+    else:
+        return None
+
+    said = match.groupdict()
+    hour, minute = int(said["hour"]), int(said["minute"] or 0)
+    half = (said["half"] or "").lower()[:1]
+    day = f"{said['before'] or ''} {said['after'] or ''}".lower()
+    if hour > 23 or minute > 59 or (half in ("a", "p") and not 1 <= hour <= 12):
+        return None
+
+    if half not in ("a", "p") and 1 <= hour <= 12:
+        if "morning" in day or said.get("wake"):
+            half = "a"
+        elif re.search("afternoon|evening|night", day):
+            half = "p"
+    now = datetime.now()
+    if half in ("a", "p"):
+        hour = hour % 12 + (12 if half == "p" else 0)
+    elif 1 <= hour <= 12 and not said["hour"].startswith("0"):
+        if "tomorrow" in day:
+            return None  # morning or evening? The model can ask.
+        # Whichever comes first, as people mean it. The answer says which.
+        if (hour % 12, minute) <= (now.hour, now.minute) < (hour % 12 + 12, minute):
+            hour = hour % 12 + 12
+        else:
+            hour %= 12
+
+    at = f"{hour:02}:{minute:02}"
+    if "tomorrow" in day:
+        at = f"{now + timedelta(days=1):%Y-%m-%d} {at}"
+    return execute_action("set_reminder", {"at": at, "message": said.get("message") or ""})
+
+
 def _reminder_command(command):
     """Understand simple timers such as 'remind me in 5 minutes to stretch'."""
+    if _SECOND_REQUEST.search(command):
+        return None
+    command = _digits(command)
+    result = _clock_command(command)
+    if result:
+        return result
+    if re.fullmatch(
+        r"(?:(?:what(?:'s|\u2019s| are| is)|show|list|tell me|check|do i have)(?: me)?(?: any)?"
+        r"(?: (?:my|the|all))* )?(?:reminders|timers|alarms)(?: do i have)?"
+        r"|what (?:reminders|timers|alarms) do i have", command, re.IGNORECASE
+    ):
+        return execute_action("list_reminders")
     for pattern, order in (
         (rf"(?:set|start)\s+(?:a\s+)?timer\s+(?:for|of)\s+{_LENGTH}", (1, 2, None)),
-        (rf"(?:set|start)\s+(?:a\s+)?{_LENGTH}\s+timer", (1, 2, None)),
+        (rf"(?:(?:set|start)\s+)?(?:a\s+)?{_LENGTH}\s+timer", (1, 2, None)),
+        (rf"timer\s+(?:for\s+)?{_LENGTH}", (1, 2, None)),
         (rf"remind me in\s+{_LENGTH}\s+(?:to|that|about)\s+(.+)", (1, 2, 3)),
         (rf"remind me\s+(?:to|that|about)\s+(.+?)\s+in\s+{_LENGTH}", (2, 3, 1)),
     ):
@@ -1396,6 +1615,8 @@ _KEY_PHRASES = {
     r"(?:go to (?:the )?)?next tab|switch tabs?": "next tab",
     r"(?:go to (?:the )?)?previous tab": "previous tab",
     r"zoom in": "zoom in", r"zoom out": "zoom out",
+    r"(?:exit |leave |go )?full ?screen": "full screen",
+    r"(?:press |hit )escape": "escape",
 }
 
 
@@ -1442,6 +1663,12 @@ def _browser_command(command, lowered):
     # "Tab" is often heard as "tap".
     command = re.sub(r"(?<=\w )tap(s?)\b(?! on\b)", r"tab\1", command, flags=re.IGNORECASE)
     lowered = command.lower()
+
+    if re.fullmatch(r"keep scrolling|scroll more", lowered):
+        return execute_action("scroll_page", {"direction": "down", "amount": "normal"})
+    match = re.fullmatch(r"go (?:back )?to the (top|bottom)(?: of the page)?", lowered)
+    if match:
+        return execute_action("scroll_page", {"direction": match.group(1), "amount": "normal"})
 
     match = re.fullmatch(
         r"scroll(?: (?:the |this )?(?:page|down page))?(?: (?:to |all the way )?(?:the )?"
@@ -1509,6 +1736,92 @@ def _browser_command(command, lowered):
     return None
 
 
+def _level_command(lowered):
+    """Volume and brightness: 'volume 50', 'turn it up a bit', 'dim the screen'."""
+
+    words = _digits(lowered)
+    bright = bool(re.search(r"\bbright|\bdim|\bdarker", words))
+    if not bright and re.fullmatch(r"(?:un)?mute(?: (?:it|(?:the |my )?(?:volume|sound|laptop)))?", words):
+        return execute_action("change_volume", {
+            "direction": "unmute" if words.startswith("un") else "mute"})
+
+    thing = r"(?:the |my )?(?:screen |laptop |system )?(?:volume|sound|brightness)"
+    number = r"(\d{1,3}) ?(?:%|percent)?"
+
+    match = re.fullmatch(
+        rf"(?:(?:set|change|make|put|turn|increase|decrease|reduce|raise|lower|bring)"
+        rf"(?: up| down)? )?{thing}(?: (?:up|down))?(?: (?:to|at))? {number}", words
+    )
+    if match and not re.search(r"\bby\b", words):
+        # "volume up 20" is a change, "volume 20" and "increase it to 20" aren't.
+        if not re.search(r"\b(?:up|down) \d", words):
+            level = int(match.group(1))
+            if level > 100:
+                return None
+            if bright:
+                return execute_action("change_brightness", {"level": level})
+            return execute_action("change_volume", {"direction": "set", "percent": level})
+
+    match = re.fullmatch(rf"(full|max|maximum|highest|minimum|lowest) {thing}"
+                         rf"|{thing} (?:to |at )?(?:the )?(full|max|maximum|highest|minimum|lowest)", words)
+    if match:
+        level = 0 if (match.group(1) or match.group(2)) in ("minimum", "lowest") else 100
+        if bright:
+            return execute_action("change_brightness", {"level": level})
+        return execute_action("change_volume", {"direction": "set", "percent": level})
+
+    up = r"(?:increase|raise|turn up|louder|brighter|brighten)"
+    down = r"(?:decrease|reduce|lower|turn down|quieter|softer|dimmer|darker|dim)"
+    match = re.fullmatch(
+        rf"(?:(?:{up}|(?P<d1>{down}))(?: {thing}| it| the screen)?"
+        rf"|(?:turn )?(?:{thing}|it) (?:up|(?P<d2>down))"
+        rf"|(?:make|turn) (?:it|the screen) (?:up|louder|brighter|(?P<d3>down|quieter|softer|dimmer|darker)))"
+        rf"(?: (?P<little>a (?:little )?bit|a little|slightly)| (?P<lot>a lot|more))?"
+        rf"(?: (?:by )?{number})?", words
+    )
+    if match:
+        amount = int(match.groups()[-1] or (4 if match.group("little") else
+                                            30 if match.group("lot") else 10))
+        lower = bool(match.group("d1") or match.group("d2") or match.group("d3"))
+        if bright:
+            amount = max(amount, 10)
+            return execute_action("change_brightness", {"change": -amount if lower else amount})
+        return execute_action("change_volume", {
+            "direction": "down" if lower else "up", "percent": amount})
+    return None
+
+
+_MACHINE = r"(?:the |my |this )?(?:laptop|computer|pc|system|screen|windows)"
+_LAPTOP_PHRASES = (
+    (r"(?:cancel|stop|abort)(?: the)? (?:shut ?down|restart)", "laptop_power", {"action": "cancel"}),
+    (rf"lock(?: {_MACHINE}| it)", "laptop_power", {"action": "lock"}),
+    (rf"(?:shut ?down|turn off|power off|switch off|shut off) (?!.*screen){_MACHINE}"
+     rf"|shut {_MACHINE} down|turn {_MACHINE} off", "laptop_power", {"action": "shut down"}),
+    (rf"(?:restart|reboot) {_MACHINE}", "laptop_power", {"action": "restart"}),
+    (rf"(?:put {_MACHINE} to|{_MACHINE}) sleep", "laptop_power", {"action": "sleep"}),
+    (r"minimi[sz]e(?: (?:it|this|(?:the |this )?window))?", "move_window", {"how": "minimise"}),
+    (r"maximi[sz]e(?: (?:it|this|(?:the |this )?window))?", "move_window", {"how": "maximise"}),
+    (r"(?:show|go to)(?: me)?(?: the| my)? desktop|minimi[sz]e (?:everything|all(?: (?:the )?windows)?)",
+     "move_window", {"how": "desktop"}),
+    (r"what(?:'s|\u2019s|s| is)? (?:the )?time(?: is it)?(?: now)?|tell me the time|time",
+     "tell_time", {}),
+    (r"what(?:'s|\u2019s|s| is)? (?:the |today'?s )?(?:date|day)(?: is it)?(?: today)?"
+     r"|what(?:'s|\u2019s| is) today", "tell_time", {"what": "date"}),
+    (r"(?:(?:what(?:'s|\u2019s|s| is)|how(?:'s|\u2019s| is)|check|show me|tell me) )?(?:the |my )?(?:laptop )?"
+     r"battery(?: (?:level|percentage|percent|status|life|left))?"
+     r"|how much battery (?:do i have|is|have i got)(?: left)?", "battery_level", {}),
+    (r"what can you do(?: for me)?|help(?: me)?|what are your (?:features|commands)",
+     "list_abilities", {}),
+)
+
+
+def _laptop_command(lowered):
+    for pattern, action, arguments in _LAPTOP_PHRASES:
+        if re.fullmatch(pattern, lowered):
+            return execute_action(action, arguments)
+    return None
+
+
 _HAND_WORDS = r"(?:hand|gesture|camera|webcam|\bcam\b)"
 _OFF_WORDS = r"\b(?:off|turn of|stop|close|disable|end|exit|quit|kill|shut)\b"
 
@@ -1559,7 +1872,6 @@ def handle_command(text):
     command = clean_phrase(text)
     lowered = command.lower()
 
-
     match = WEATHER.fullmatch(lowered)
     if match:
         return execute_action("get_weather", {"place": match.group(1) or ""})
@@ -1574,6 +1886,10 @@ def handle_command(text):
 
     if LOOK.fullmatch(lowered):
         return execute_action("look_at_screen")
+
+    result = _laptop_command(lowered) or _level_command(lowered)
+    if result:
+        return result
 
     result = _hand_command(lowered)
     if result:
@@ -1654,6 +1970,9 @@ def handle_command(text):
         for candidate in (target, site):
             if resolve_website(candidate):
                 return execute_action("open_website", {"site": candidate})
+        if len(target.split()) <= 4 and not _SECOND_REQUEST.search(target) \
+                and apps.find(target, sure=True):
+            return execute_action("open_application", {"name": target})
         return None
 
     match = re.fullmatch(r"(?:close|quit|exit)\s+(?:the\s+|my\s+)?(.+?)(?:\s+app)?", lowered)
@@ -1661,6 +1980,13 @@ def handle_command(text):
         if _app_name(match.group(1)) in CLOSEABLE:
             return execute_action("close_application", {"name": match.group(1)})
         return None
+
+    match = re.fullmatch(
+        r"search\s+(?:on\s+)?you\s?tube\s+for\s+(.+)"
+        r"|search\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+you\s?tube", command, re.IGNORECASE
+    )
+    if match and not _SECOND_REQUEST.search(command):
+        return execute_action("search_youtube", {"query": match.group(1) or match.group(2)})
 
     match = re.fullmatch(
         r"(?:(?:search|google)\s+(?:for|about|on)|search|google)\s+(.+)",
@@ -1672,16 +1998,8 @@ def handle_command(text):
             return None
         return execute_action("web_search", {"query": query})
 
-    match = re.fullmatch(
-        r"(?:turn\s+)?(?:the\s+)?volume\s+(up|down)|turn\s+(up|down)\s+the\s+volume|"
-        r"(mute|unmute)(?:\s+(?:the\s+)?(?:volume|sound|laptop))?",
-        lowered
-    )
-    if match:
-        return execute_action(
-            "change_volume", {"direction": next(g for g in match.groups() if g)}
-        )
-
+    if re.fullmatch(r"(?:stop|pause) (?:the |this )?(?:music|song|video|playing)", lowered):
+        return execute_action("control_media", {"action": "play_pause"})
     if re.fullmatch(r"(?:play|pause|resume)(?:\s+(?:the\s+)?(?:music|song|video))?", lowered):
         return execute_action("control_media", {"action": "play_pause"})
     if re.fullmatch(r"(?:next|skip)(?:\s+(?:this\s+|the\s+)?(?:song|track))?", lowered):

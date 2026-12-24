@@ -5,7 +5,7 @@ import io
 import time
 import asyncio
 import queue
-from collections import deque
+from collections import OrderedDict, deque
 import threading
 import wave
 import json
@@ -30,6 +30,7 @@ from arvis.control.computer_control import (
 )
 from arvis.voice.wakephrases import PhraseListener, match_phrase
 from arvis.voice.wakeword import WakeWordDetector
+from arvis.voice import offline_voice
 from arvis.voice import speech
 from arvis.voice import voiceprint
 from arvis.storage.arvis_settings import save_settings
@@ -298,6 +299,7 @@ CAPABILITIES:
 - When the user asks for something a tool can do, call the tool instead of describing it.
 - Never claim to have opened, closed, searched or changed anything unless the tool result says it worked.
 - Use look_up when an answer depends on recent facts, and never guess them. Say so if the results don't answer the question.
+- You can't lock, restart or shut down the laptop. They can say "lock my laptop" or "shut down the laptop".
 - You can't learn or check the user's voice yourself. They can say "learn my voice", "only listen to me" or "listen to everyone".
 - You can't turn on the camera. If the user wants to use hand gestures, tell them to say "turn on hand control", or "finger mouse" to move the pointer with a finger.
 - If a tool fails or no tool fits the request, say so honestly.
@@ -312,16 +314,23 @@ conversation. Say so only if the user asks for something that needs them.
 
 
 def system_message(backup=False):
-
-    now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+    """The same every time, because Groq doesn't count a beginning it has just
+    seen towards the free limit. That's why the time isn't in here."""
 
     return {
         "role": "system",
-        "content": (
-            f"{SYSTEM_INSTRUCTION}\nThe user's local time is {now}."
-            f"{BACKUP_NOTE if backup else MEMORY.as_prompt()}"
-        )
+        "content": SYSTEM_INSTRUCTION + (BACKUP_NOTE if backup else MEMORY.as_prompt())
     }
+
+
+def with_time(turn):
+    """Tell the model the time, next to the question."""
+
+    now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+    question = {
+        **turn[0], "content": f"{turn[0]['content']}\n\n(The user's local time is {now}.)"
+    }
+    return [question, *turn[1:]]
 
 
 # The conversation so far, without the system instruction.
@@ -526,6 +535,73 @@ async def request_voice(text, voice):
     return b"".join(audio_parts)
 
 
+# Short lines ARVIS has said before, such as "Yes? What do you need?".
+spoken_lines = OrderedDict()
+spoken_lock = threading.Lock()
+SPOKEN_LINES = 60
+SPOKEN_LENGTH = 80
+
+OFFLINE_SECONDS = 60
+offline_until = 0.0
+
+
+def get_speech(sentence):
+    """The sound of a sentence, ready to play."""
+
+    global offline_until
+
+    key = (SETTINGS["voice"], SETTINGS["voice_speed"], sentence)
+
+    with spoken_lock:
+        if key in spoken_lines:
+            spoken_lines.move_to_end(key)
+            return spoken_lines[key]
+
+    problem = None
+
+    if time.monotonic() >= offline_until:
+        try:
+            mp3_data = asyncio.run(
+                asyncio.wait_for(generate_voice(sentence), timeout=15)
+            )
+            sound = decode_tts_audio(mp3_data).tobytes() if mp3_data else b""
+            if len(sentence) <= SPOKEN_LENGTH and sound:
+                with spoken_lock:
+                    spoken_lines[key] = sound
+                    if len(spoken_lines) > SPOKEN_LINES:
+                        spoken_lines.popitem(last=False)
+            return sound
+        except Exception as error:
+            problem = error
+            print("\nTTS ERROR:", repr(error))
+
+    try:
+        sound = offline_voice.speak(sentence, SETTINGS["voice_speed"]).tobytes()
+    except Exception as error:
+        print("\nOFFLINE VOICE ERROR:", repr(error))
+        return b""
+
+    if problem is not None:
+        print("[VOICE] Using the voice built into Windows for a minute.")
+        offline_until = time.monotonic() + OFFLINE_SECONDS
+
+    return sound
+
+
+def prepare_replies():
+    """Get the answers to "Hey Jarvis" ready, so they come straight away."""
+
+    for line in (WAKE_REPLY, *SETTINGS["wake_phrases"].values()):
+        for sentence in split_sentences(line):
+            if shutdown_event.is_set() or time.monotonic() < offline_until:
+                return
+            get_speech(sentence)
+
+
+def split_sentences(text):
+    return re.split(r"(?<=[.!?])\s+", text)
+
+
 def decode_tts_audio(mp3_data):
 
     decoded = miniaudio.decode(
@@ -574,7 +650,7 @@ class SpeechSession:
     def feed(self, text):
 
         self.pending_text += text
-        parts = re.split(r"(?<=[.!?])\s+", self.pending_text)
+        parts = split_sentences(self.pending_text)
 
         for sentence in parts[:-1]:
             self._queue(sentence)
@@ -605,19 +681,15 @@ class SpeechSession:
 
                 try:
 
-                    mp3_data = asyncio.run(
-                        asyncio.wait_for(generate_voice(sentence), timeout=15)
-                    )
+                    sound = get_speech(sentence)
 
-                    if not mp3_data:
+                    if not sound:
                         continue
-
-                    pcm = decode_tts_audio(mp3_data)
 
                     with playback_lock:
                         if self.interrupted:
                             continue
-                        playback_buffer.extend(pcm.tobytes())
+                        playback_buffer.extend(sound)
 
                     emit_ui_event("state", "SPEAKING")
 
@@ -704,8 +776,15 @@ def remember(turn):
         del history[:starts[-HISTORY_TURNS]]
 
 
+# For "say that again".
+last_answer = ""
+
+
 def say(text, question=None):
     """Speak a fixed line without involving the language model."""
+
+    global last_answer
+    last_answer = text
 
     session = SpeechSession()
 
@@ -826,7 +905,7 @@ def backup_messages(turn, start):
 
     return [
         system_message(backup=True), *backup_history,
-        {"role": "user", "content": question}, *turn[start:]
+        *with_time([{"role": "user", "content": question}]), *turn[start:]
     ]
 
 
@@ -843,7 +922,7 @@ def request_reply(turn, allow_tools, backup_start):
 
     if not backup_start:
         return client.chat.completions.create(
-            model=MODEL, messages=[system_message(), *history, *turn],
+            model=MODEL, messages=[system_message(), *history, *with_time(turn)],
             tools=TOOLS, **options
         )
 
@@ -862,6 +941,19 @@ def request_reply(turn, allow_tools, backup_start):
             **options
         }
     )
+
+
+def report_usage(chunk):
+    """Print what a request took from Groq's free limit."""
+
+    usage = getattr(getattr(chunk, "x_groq", None), "usage", None)
+
+    if not usage:
+        return
+
+    details = getattr(usage, "prompt_tokens_details", None)
+    reused = getattr(details, "cached_tokens", None) or 0
+    print(f"\n[GROQ] {usage.total_tokens} tokens, {reused} of them reused for free.")
 
 
 def stream_reply(turn, session, reply, allow_tools=True, backup_start=0):
@@ -883,6 +975,8 @@ def stream_reply(turn, session, reply, allow_tools=True, backup_start=0):
 
             if session.interrupted:
                 break
+
+            report_usage(chunk)
 
             if not chunk.choices:
                 continue
@@ -995,6 +1089,8 @@ def ask_model(question, image=""):
 
     With an image, the vision model answers straight away instead.
     """
+
+    global last_answer
 
     session = SpeechSession()
     turn = [{"role": "user", "content": question}]
@@ -1131,6 +1227,7 @@ def ask_model(question, image=""):
         remember(turn)
 
     if answer:
+        last_answer = answer
         print("\nARVIS:", answer)
         emit_ui_event("assistant", answer)
 
@@ -1707,22 +1804,36 @@ def remove_wake_word(text):
 
 SLEEP_PHRASES = {
     "go to sleep", "switch off", "deafen", "deafen yourself", "goodbye",
-    "standby", "standby mode", "go to standby", "stop listening"
+    "standby", "standby mode", "go to standby", "stop listening", "sleep",
+    "good night", "goodnight", "bye", "bye bye"
 }
 
 RESET_PHRASES = {
     "reset memory", "reset your memory", "clear memory", "clear your memory"
 }
 
-YES_PHRASES = {
-    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "do it",
-    "go ahead", "yes do it", "yes go ahead", "yes close it", "close it"
-}
+# One or more of these, such as "yes, sure, go ahead".
+YES = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|confirm|do it|do that|go ahead|please|"
+    r"(?:close|shut|restart|delete|click|erase) (?:it|them|that)|shut down|restart)\b ?)+"
+)
 
 NO_PHRASES = {
     "no", "nope", "nah", "cancel", "stop", "don't", "never mind", "nevermind",
     "leave it", "no don't", "no thanks", "forget it"
 }
+
+# Said to make ARVIS quiet, so there is nothing to answer.
+QUIET = re.compile(
+    r"(?:(?:ok|okay|no|please|just) )*(?:stop(?: it| talking| speaking| there)?|"
+    r"(?:shut|zip) (?:up|it)|(?:be )?quiet|shush|silence|enough|that's enough|"
+    r"cancel|never ?mind|forget it)(?: (?:now|stop|please))*"
+)
+
+AGAIN = re.compile(
+    r"(?:can you )?(?:repeat|say) (?:that|it)(?: again)?|repeat(?: again)?|come again"
+    r"|what did you (?:just )?say|(?:sorry )?i didn't (?:hear|catch) (?:you|that|it)"
+)
 
 # Actions the user has been asked to confirm: (name, arguments).
 pending_actions = []
@@ -1762,13 +1873,26 @@ def handle_input(text, typed=False):
     # Anything other than a clear yes cancels the pending action.
     actions = take_pending_actions()
 
-    if actions and phrase in YES_PHRASES:
+    if actions and YES.fullmatch(phrase):
         done = [execute_action(name, args, confirmed=True) for name, args in actions]
         say(" ".join(result.message for result in done), question=text)
         return
 
     if actions and phrase in NO_PHRASES:
         say("Okay, I'll leave it alone.", question=text)
+        return
+
+    if QUIET.fullmatch(phrase):
+        emit_ui_event("assistant", "Okay.")
+        emit_idle_state()
+        return
+
+    if AGAIN.fullmatch(phrase) and last_answer:
+        say(last_answer)
+        return
+
+    if re.fullmatch(r"(?:(?:hey|hi|hello|ok|okay) )?(?:jarvis|jervis|arvis)?", phrase):
+        say(WAKE_REPLY)
         return
 
     if phrase in SLEEP_PHRASES:
@@ -1898,7 +2022,7 @@ def run_once():
             handle_input(command)
         else:
             emit_ui_event("user", text)
-            say("Yes? What do you need?")
+            say(WAKE_REPLY)
 
         last_activity = time.monotonic()
 
@@ -1972,6 +2096,7 @@ def start_arvis(patient=False):
 
         pa, stream = open_audio(patient)
         audio_available = True
+        threading.Thread(target=prepare_replies, daemon=True).start()
         print("Audio engine ready. Say 'Hey Jarvis' to activate me.\n")
 
     except Exception as error:

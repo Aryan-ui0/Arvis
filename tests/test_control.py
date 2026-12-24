@@ -113,7 +113,8 @@ class ControlTests(unittest.TestCase):
 
     def test_unlisted_actions_and_apps_are_refused(self):
         self.assertFalse(control.execute_action("delete_files", {}).ok)
-        self.assertFalse(control.execute_action("open_application", {"name": "regedit"}).ok)
+        with patch.object(control.apps, "installed", return_value={"Discord": "d.lnk"}):
+            self.assertFalse(control.execute_action("open_application", {"name": "regedit"}).ok)
         self.assertFalse(control.execute_action("close_application", {"name": "file explorer"}, confirmed=True).ok)
         self.assertFalse(control.execute_action("open_folder", {"bogus": 1}).ok)
         self.run_.assert_not_called()
@@ -130,7 +131,9 @@ class ControlTests(unittest.TestCase):
 
     def test_tools_match_actions(self):
         self.assertEqual({t["function"]["name"] for t in control.TOOLS},
-                         set(control.ACTIONS) - control.USER_ONLY)
+                         set(control.ACTIONS) - control.USER_ONLY - {
+                             # Answered without the model.
+                             "tell_time", "battery_level", "list_abilities", "search_youtube"})
 
 
 if __name__ == "__main__":

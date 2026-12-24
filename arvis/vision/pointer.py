@@ -2,6 +2,10 @@
 
 A pinch also moves the fingertip, so the pointer stops as soon as the fingers
 start to close, and the click lands where you were pointing just before that.
+
+The click happens when the fingers open again, like letting go of a mouse
+button. Closing your hand or putting it down also brings the fingers together,
+but then they don't open back into a pointing finger, so nothing is clicked.
 """
 
 import math
@@ -16,7 +20,11 @@ from arvis.vision.gestures import Gestures
 REACH = (0.18, 0.12, 0.82, 0.68)
 CLOSING, CLOSED, OPEN = 0.55, 0.36, 0.45  # thumb to fingertip, in palms
 FIST = 0.4            # in a fist, the fingertip is this close to its knuckle
-READY = 0.25          # seconds of pointing before a pinch can click
+READY = 0.4           # seconds of pointing before a pinch can click
+SLOW = 0.06           # seconds between pictures; then one touch has to be enough
+LONGEST = 1.0         # seconds; a longer pinch isn't a click
+OPENING = 0.3         # seconds the fingers get to open again
+MOVED = 0.35          # palms the hand may move during a click
 REWIND = 0.1          # seconds
 SAME_SPOT = 0.8       # a second pinch this soon is a double click
 GAP = 0.3             # seconds the hand may be lost
@@ -57,8 +65,13 @@ class Pointer:
         self.smooth = Smooth()
         self.trail = deque(maxlen=12)
         self.spot = None
+        self.aimed = None       # where a click will land
         self.since = None       # pointing since
         self.pinched = False
+        self.touches = 0        # pictures in a row
+        self.touched = None     # when the fingers met
+        self.place = None       # where the hand was when they started to close
+        self.parted = None      # when they let go
         self.frozen = False
         self.clicked = (-10.0, None)
 
@@ -110,13 +123,19 @@ class Pointer:
             self.since = now
         doing = []
 
+        # The knuckles don't move in a pinch, only when the whole hand does.
+        flat = max(float(np.linalg.norm(points[0] - points[9])), 1e-6)
+        place = points[[0, 5, 9, 17]].mean(0)
+
         if gap < CLOSING:
             if not self.frozen:
                 self.frozen = True
+                self.place = place
                 before = [spot for when, spot in self.trail if when <= now - REWIND]
                 self.spot = before[-1] if before else self.spot
                 if now - self.clicked[0] < SAME_SPOT:
                     self.spot = self.clicked[1]
+                self.aimed = self.spot
                 if self.spot is not None:
                     doing.append(("move", tuple(self.spot)))
         else:
@@ -131,13 +150,29 @@ class Pointer:
                 self.trail.append((now, self.spot))
                 doing.append(("move", tuple(self.spot)))
 
-        if pinching and not self.pinched:
+        if self.touched and float(np.linalg.norm(place - self.place)) > MOVED * flat:
+            self.touched = None
+
+        self.touches = self.touches + 1 if pinching else 0
+        if self.touches >= (1 if passed > SLOW else 2) and not self.pinched:
             self.pinched = True
-            if self.spot is not None and now - self.since >= READY:
-                self.clicked = (now, self.spot)
-                doing.append(("click", tuple(self.spot)))
-        elif not pinching:
+            self.parted = None
+            ready = self.spot is not None and now - self.since >= READY
+            self.touched = now if ready else None
+        elif not pinching and self.pinched:
             self.pinched = False
+            self.parted = now
+            if self.touched and now - self.touched > LONGEST:
+                self.touched = None
+
+        if self.touched and self.parted:
+            if now - self.parted > OPENING:
+                self.touched = None
+            elif pointing and gap >= CLOSING:
+                self.touched = None
+                self.clicked = (now, self.aimed)
+                self.spot = self.aimed
+                doing = [("click", tuple(self.aimed))]
 
         self.shape = "pinch" if self.pinched else "pointing"
         return doing
