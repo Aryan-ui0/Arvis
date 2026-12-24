@@ -68,14 +68,17 @@ shape for a moment.
 
 | Your hand | What happens |
 |---|---|
-| Two fingers up, then move higher or lower and stay there | Scrolls the browser |
+| One finger up | Scrolls up, faster the longer you hold it |
+| Two fingers up | Scrolls down |
 | Open palm, held still for a second | Play or pause |
 | Thumb and first finger touching, other fingers up, then move up or down | Volume |
 | Fist | Stops ARVIS talking |
 
-A label in the corner shows that the camera is on. Say "turn off hand control",
-or it turns off by itself after 3 minutes without a hand. Change that with
-`hand_control_minutes`, and the camera with `camera`, in `arvis_settings.json`.
+It scrolls the window you are using. You can see the camera in ARVIS's window,
+and in a small preview in the corner while you use other apps. To stop, click
+**Turn off** above the picture or say "turn off hand control". It also turns off
+by itself after 3 minutes without a hand. Change that with `hand_control_minutes`,
+and the camera with `camera`, in `arvis_settings.json`.
 
 ## Your own voice
 
@@ -110,7 +113,7 @@ The AI model runs on Groq, and the voice comes from Microsoft.
   browsers, never fills in password boxes, and asks before pressing buttons such
   as Buy, Send or Delete. It can be turned off in Settings.
 - **Hand control** looks at the camera on the laptop only while it is on. Pictures
-  are never saved or sent. Only you can turn it on; the AI model can't.
+  are never saved or sent, and the preview is left out of ARVIS's screenshots. Only you can turn it on; the AI model can't.
 - **Web answers** send a short search to search engines, and **the weather** sends
   the city to open-meteo.com.
 - **After "Hey Jarvis"** ARVIS treats everything it hears as meant for it until

@@ -141,7 +141,7 @@ def bring_to_front(window, programs):
 
 def _send(events, programs):
     """Send everything in one go, so nothing can get in between."""
-    if not in_front(programs):
+    if programs is not None and not in_front(programs):
         raise NotInFront
     inputs = (Input * len(events))()
     for item, event in zip(inputs, events):
@@ -199,8 +199,14 @@ def scroll(programs, x, y, steps):
                                 MOUSE_WHEEL, 0, None)] * abs(steps), programs)
 
 
-def roll(programs, window, steps):
-    """Turn the wheel over a window many times in a row.
+def front_window():
+    return _user32().GetForegroundWindow()
+
+
+def roll(window, steps):
+    """Turn the wheel over the window in front, whatever app it is.
+
+    A wheel can't press or type anything.
 
     The pointer is only moved if it isn't over the window, and it stays there,
     so it doesn't jump about while scrolling.
@@ -212,7 +218,7 @@ def roll(programs, window, steps):
         _user32().SetCursorPos(int(left + right) // 2, int(top + bottom) // 2)
         time.sleep(0.05)
     _send([_Mouse(0, 0, WHEEL_STEP if steps > 0 else -WHEEL_STEP,
-                  MOUSE_WHEEL, 0, None)] * abs(steps), programs)
+                  MOUSE_WHEEL, 0, None)] * abs(steps), None)
 
 
 def own_window_in_front():

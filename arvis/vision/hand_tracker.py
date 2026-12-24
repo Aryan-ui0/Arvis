@@ -75,6 +75,7 @@ class HandTracker:
             )
         self.centres = _centres()
         self.square = None  # where the hand was: centre, size, angle
+        self.spatial = None  # the same points in 3D, seen from the hand itself
 
     def find(self, picture):
         """Return the 21 points of a hand, in pixels, or None."""
@@ -120,9 +121,10 @@ class HandTracker:
             np.float32([[0, 0], [HAND_SIZE, 0], [0, HAND_SIZE]])
         )
         crop = self.cv.warpAffine(picture, matrix, (HAND_SIZE, HAND_SIZE))
-        points, sure = self._run(self.hand, crop)[:2]
+        points, sure, _, spatial = self._run(self.hand, crop)
         if float(sure[0, 0]) < SURE:
             return None
+        self.spatial = spatial.reshape(21, 3)
         points = points.reshape(21, 3)[:, :2] / HAND_SIZE - 0.5
         return centre + _turn(points * size, angle)
 

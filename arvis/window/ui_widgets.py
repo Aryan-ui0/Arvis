@@ -3,8 +3,8 @@
 import math
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 CYAN = "#54e7ff"
@@ -301,8 +301,69 @@ class ListRow(QFrame):
         row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
 
-class HandBadge(QLabel):
-    """A small label in the corner, on top of everything while the camera is on."""
+class CameraView(QWidget):
+    """The live camera picture. It is only kept while it is on the screen."""
+
+    # Called for the latest picture, as rows of red, green and blue, or None.
+    source = None
+    # True while a screenshot is taken, so your camera is never in it.
+    covered = False
+
+    def __init__(self, width):
+        super().__init__()
+        # It gets smaller when the window has less room.
+        self.setMinimumSize(width // 2, width * 3 // 8)
+        self.setMaximumSize(width, width * 3 // 4)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.wanted = QSize(width, width * 3 // 4)
+        self.image = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    def sizeHint(self):
+        return self.wanted
+
+    def showEvent(self, event):
+        self.timer.start(66)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        self.image = None
+
+    def refresh(self):
+        source = CameraView.source
+        picture = source() if source and not CameraView.covered else None
+        if picture is None:
+            self.image = None
+        else:
+            height, width = picture.shape[:2]
+            self.image = QImage(
+                picture.data, width, height, width * 3, QImage.Format.Format_RGB888
+            ).copy()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing
+                         | QPainter.RenderHint.SmoothPixmapTransform)
+        shown = self.image.size() if self.image else self.wanted
+        size = shown.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        area = QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
+                      size.width(), size.height())
+        shape = QPainterPath()
+        shape.addRoundedRect(area.adjusted(1, 1, -1, -1), 10, 10)
+        p.fillPath(shape, QColor("#050c16"))
+        if self.image is not None:
+            p.setClipPath(shape)
+            p.drawImage(area, self.image)
+            p.setClipping(False)
+        p.setPen(QPen(QColor("#24506b"), 1))
+        p.drawPath(shape)
+        p.end()
+
+
+class HandPreview(QWidget):
+    """A small camera view in the corner, on top of every app while it is on."""
 
     def __init__(self):
         super().__init__(None, Qt.WindowType.FramelessWindowHint
@@ -311,26 +372,34 @@ class HandBadge(QLabel):
                          | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
-        self.setStyleSheet("color: #d8fbff; padding: 8px 16px; font-size: 13px; font-weight: 600;")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        self.view = CameraView(200)
+        self.text = QLabel()
+        self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.text.setStyleSheet("color: #d8fbff; font-size: 12px; font-weight: 600;")
+        layout.addWidget(self.view)
+        layout.addWidget(self.text)
+
+    def show_status(self, text):
+        if not text:
+            self.hide()
+            return
+        self.text.setText(f"<span style='color:#ff6b6b'>\u25cf</span>&nbsp; {text}")
+        if not self.isVisible():
+            self.adjustSize()
+            corner = QGuiApplication.primaryScreen().availableGeometry().bottomRight()
+            self.move(corner.x() - self.width() - 20, corner.y() - self.height() - 20)
+            self.show()
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setPen(QPen(QColor(CYAN), 1))
         p.setBrush(QColor("#0b1826"))
-        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 15, 15)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
         p.end()
-        super().paintEvent(event)
-
-    def show_status(self, text):
-        if not text:
-            self.hide()
-            return
-        self.setText(f"<span style='color:#ff6b6b'>●</span>&nbsp; Camera on &nbsp;·&nbsp; {text}")
-        self.adjustSize()
-        corner = QGuiApplication.primaryScreen().availableGeometry().bottomRight()
-        self.move(corner.x() - self.width() - 20, corner.y() - self.height() - 20)
-        self.show()
 
 
 class NumberLabels(QWidget):

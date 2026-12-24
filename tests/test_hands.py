@@ -61,15 +61,23 @@ class GestureTests(unittest.TestCase):
         return totals
 
     def test_shapes(self):
-        for shape in ("palm", "two", "pinch", "fist"):
+        for shape in ("one", "palm", "two", "pinch", "fist"):
             for palm in (45, 80, 140):
                 for turned in (-25, 0, 25):
                     self.assertEqual(shape_of(hand(shape, palm=palm, turned=turned), WIDTH),
                                      shape, (palm, turned))
-        self.assertIsNone(shape_of(hand("one"), WIDTH))
-        self.assertIsNone(shape_of(hand("palm", palm=20), WIDTH))     # too far away
-        self.assertIsNone(shape_of(hand("palm", turned=90), WIDTH))   # resting
-        self.assertIsNone(shape_of(hand("palm", turned=180), WIDTH))  # hanging down
+        self.assertEqual(shape_of(hand("palm", palm=20), WIDTH), "far")
+        self.assertEqual(shape_of(hand("palm", turned=90), WIDTH), "tilted")   # resting
+        self.assertEqual(shape_of(hand("palm", turned=180), WIDTH), "tilted")  # hanging down
+
+    def test_fingers_pointing_at_the_camera(self):
+        """The picture shows short fingers, but in 3D they are straight."""
+        flat = hand("two")
+        flat[5:, 1] = 300 - (300 - flat[5:, 1]) * 0.6
+        spatial = np.column_stack([hand("two"), np.zeros(21)]) / 1000
+        flat[[8, 12]] = flat[[6, 10]] + (0, 5)
+        self.assertNotEqual(shape_of(flat, WIDTH), "two")
+        self.assertEqual(shape_of(flat, WIDTH, spatial), "two")
 
     def test_palm_pauses_once(self):
         self.assertEqual(self.show(0.6, "palm"), {})
@@ -82,22 +90,32 @@ class GestureTests(unittest.TestCase):
             self.assertEqual(self.show(0.35, "palm", start=320 if i % 2 else 200,
                                        end=200 if i % 2 else 320), {})
 
-    def test_scrolling(self):
-        self.assertEqual(self.show(1, "two"), {})
-        up = self.show(0.5, "two", 300, 220)
-        up = up.get("scroll", 0) + self.show(1, "two", 220).get("scroll", 0)
-        self.assertGreater(up, 5)
-        self.assertLess(up, 20)
-        self.show(1, "two", 220, 380)
-        self.assertLess(self.show(1, "two", 380)["scroll"], -4)
-        self.show(0.3, None)
+    def test_scrolling_needs_no_movement(self):
+        up = self.show(2, "one")["scroll"]
+        self.assertGreater(up, 8)
+        self.assertLess(up, 25)
+        down = self.show(2, "two")["scroll"]
+        self.assertLess(down, -8)
+        # It speeds up, and stops with the hand.
+        self.assertLess(self.show(2, "two")["scroll"], down)
         self.assertEqual(self.show(1, None), {})
+        self.assertEqual(self.show(1, "fist"), {"stop": 1})
 
-    def test_lowering_the_arm_does_not_scroll(self):
-        self.show(1, "two", 200)
-        dropped = self.show(0.3, "two", 200, 470).get("scroll", 0)
-        self.assertLessEqual(abs(dropped), 1)
-        self.assertEqual(self.show(1, None), {})
+    def test_scrolling_while_moving_or_shaky(self):
+        self.assertLess(self.show(1.5, "two", 200, 420)["scroll"], -4)
+        self.show(0.5, None)
+        total = 0
+        for _ in range(12):  # every third picture is unclear
+            total += self.show(0.13, "two").get("scroll", 0)
+            total += self.show(0.06, None).get("scroll", 0)
+        self.assertLess(total, -4)
+
+    def test_slow_camera(self):
+        now, total = 0, 0
+        for _ in range(12):  # 5 pictures a second, over 2.4 seconds
+            now += 0.2
+            total += sum(n for _, n in self.gestures.update(hand("one"), WIDTH, now))
+        self.assertGreater(total, 8)
 
     def test_volume_follows_the_hand(self):
         self.show(0.5, "pinch", 300)
@@ -139,7 +157,7 @@ class HandControlTests(unittest.TestCase):
     def setUp(self):
         self.camera, self.shown, self.keys = Camera(), [], []
         self.points = None
-        self.tracker = MagicMock(find=lambda picture: self.points)
+        self.tracker = MagicMock(find=lambda picture: self.points, spatial=None)
         for where, name, value in (
             (hand_tracker, "download", lambda: "model"),
             (hand_tracker, "HandTracker", lambda path: self.tracker),
@@ -214,25 +232,76 @@ class HandControlTests(unittest.TestCase):
             self.assertIsNone(control.handle_command(text), text)
         self.assertFalse(hand_control.is_on())
 
-    def test_scrolls_only_a_browser(self):
+    def test_scrolls_the_window_in_front(self):
         win = control.browser.win
         rolled = []
         with patch.object(win, "find_window", return_value=7) as find, \
+                patch.object(win, "front_window", return_value=3), \
                 patch.object(win, "own_window_in_front", return_value=False) as ours, \
                 patch.object(win, "bring_to_front") as front, \
-                patch.object(win, "roll", lambda programs, window, steps: rolled.append(steps)):
+                patch.object(win, "roll", lambda window, steps: rolled.append((window, steps))):
             self.assertEqual(control._gesture("scroll", -3), "Scrolling down")
             front.assert_not_called()
             ours.return_value = True
             control._gesture("scroll", 2)
             front.assert_called_once()
             find.return_value = None
-            self.assertIn("Open a browser", control._gesture("scroll", 1))
-        self.assertEqual(rolled, [-3, 2])
-        with patch.object(win, "find_window", return_value=7), \
-                patch.object(win, "own_window_in_front", return_value=False), \
-                patch.object(win, "roll", side_effect=win.NotInFront):
-            self.assertIn("Click on your browser", control._gesture("scroll", 1))
+            self.assertIn("Open something", control._gesture("scroll", 1))
+            find.return_value = 7
+            front.side_effect = win.NotInFront
+            self.assertIn("Click on the window", control._gesture("scroll", 1))
+        self.assertEqual(rolled, [(3, -3), (3, 2)])
+
+    def test_every_way_to_turn_it_off(self):
+        for text in ("turn off hand control", "Turn of hand control.", "turn off and control",
+                     "turn off hang control", "turn off handcontrol", "turn off hand control now",
+                     "okay turn off hand control", "turn hand control off", "close hand control",
+                     "turn the camera off", "turn off my webcam", "camera off", "stop the gestures",
+                     "Jarvis, can you turn off the hand gesture control please"):
+            with patch.object(hand_control, "is_on", return_value=True), \
+                    patch.object(hand_control, "turn_off", return_value=True) as off:
+                self.assertTrue(control.handle_command(text).ok, text)
+                off.assert_called_once()
+        with patch.object(hand_control, "is_on", return_value=True):
+            for text in ("what kind of camera is good", "turn off the lights", "how are you",
+                         "turn off the camera and open youtube"):
+                self.assertIsNone(control.handle_command(text), text)
+
+    def test_the_model_can_only_turn_it_off(self):
+        from arvis.voice import arvis_voice
+        control.handle_command("turn on hand control")
+        self.assertTrue(arvis_voice.run_tool_call({"name": "camera_off", "arguments": "{}"}).ok)
+        self.assertFalse(hand_control.is_on())
+
+    def test_camera_view(self):
+        from PySide6.QtWidgets import QApplication
+        from arvis.window import arvis_ui
+        from arvis.window.ui_widgets import CameraView
+        QApplication.instance() or QApplication([])
+        self.points = hand("two")
+        control.handle_command("turn on hand control")
+        self.wait(lambda: hand_control.picture is not None)
+        self.assertEqual(hand_control.picture.shape, (300, 400, 3))
+        self.assertGreater(hand_control.picture.max(), 0)  # the hand is drawn on it
+
+        window = arvis_ui.MainWindow()
+        window.show()
+        self.assertTrue(window.camera_panel.isHidden())
+        window.show_camera("Two fingers")
+        self.assertTrue(window.camera_panel.isVisible())
+        view = window.camera_panel.findChild(CameraView)
+        with patch.object(CameraView, "source", lambda: hand_control.picture):
+            view.refresh()
+            self.assertIsNotNone(view.image)
+            with patch.object(CameraView, "covered", True):  # during a screenshot
+                view.refresh()
+            self.assertIsNone(view.image)
+        window.camera_off_requested.connect(hand_control.ask_to_stop)
+        window.camera_off_requested.emit()
+        self.wait(lambda: self.camera.released and hand_control.picture is None)
+        window.show_camera("")
+        self.assertFalse(window.camera_panel.isVisible())
+        window.close()
 
     def test_fist_only_matters_while_talking(self):
         with patch.object(control, "stop_talking", MagicMock(return_value=True)) as stop:
@@ -253,16 +322,16 @@ class HandControlTests(unittest.TestCase):
                     DOWNLOAD(path)
             self.assertEqual(os.listdir(os.path.dirname(path)), [])
 
-    def test_badge(self):
+    def test_preview(self):
         from PySide6.QtWidgets import QApplication
-        from arvis.window.ui_widgets import HandBadge
+        from arvis.window.ui_widgets import HandPreview
         app = QApplication.instance() or QApplication([])
-        badge = HandBadge()
-        badge.show_status("Scrolling up")
-        self.assertTrue(badge.isVisible())
-        self.assertTrue(app.primaryScreen().geometry().contains(badge.geometry()))
-        badge.show_status("")
-        self.assertFalse(badge.isVisible())
+        preview = HandPreview()
+        preview.show_status("Scrolling up")
+        self.assertTrue(preview.isVisible())
+        self.assertTrue(app.primaryScreen().geometry().contains(preview.geometry()))
+        preview.show_status("")
+        self.assertFalse(preview.isVisible())
 
 
 DOWNLOAD = hand_tracker.download

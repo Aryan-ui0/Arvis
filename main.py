@@ -14,7 +14,7 @@ from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
 from arvis.vision import hand_control
-from arvis.window.ui_widgets import HandBadge, NumberLabels
+from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels
 
 
 class UIEventBridge(QObject):
@@ -197,14 +197,18 @@ def main():
     saved_state = []
 
     def make_way(ready):
+        CameraView.covered = True  # pictures of you stay out of screenshots
         if window.isActiveWindow():
             saved_state.append(window.windowState())
             window.showMinimized()
             QTimer.singleShot(500, ready.set)  # let the animation finish
+        elif hand_control.is_on():
+            QTimer.singleShot(200, ready.set)
         else:
             ready.set()
 
     def come_back():
+        CameraView.covered = False
         if saved_state:
             state = saved_state.pop()
             window.setWindowState(state & ~Qt.WindowState.WindowMinimized)
@@ -223,8 +227,18 @@ def main():
     browser.show_labels = bridge.labels_changed.emit
 
     # Shows that the camera is on, and what it understood.
-    badge = HandBadge()
-    bridge.hands_changed.connect(badge.show_status)
+    preview = HandPreview()
+    CameraView.source = lambda: hand_control.picture
+
+    def show_hands(text=None):
+        text = window.camera_text.text() if text is None else text
+        window.show_camera(text)
+        # In ARVIS's own window the camera is already in view.
+        preview.show_status("" if window.isActiveWindow() else text)
+
+    bridge.hands_changed.connect(show_hands)
+    app.focusWindowChanged.connect(lambda _: show_hands())
+    window.camera_off_requested.connect(hand_control.ask_to_stop)
     hand_control.show_status = bridge.hands_changed.emit
 
     def stop_talking():

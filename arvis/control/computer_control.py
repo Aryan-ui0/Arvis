@@ -690,16 +690,20 @@ def _gesture(name, amount):
     """Everything a hand can do. Returns what to show on the screen."""
 
     if name == "scroll":
-        window = browser.win.find_window(browser.BROWSERS)
-        if window is None:
-            return "Open a browser to scroll"
-        try:
+        win = browser.win
+        if win.own_window_in_front():
             # Coming from ARVIS's own window, the browser is what they mean.
-            if browser.win.own_window_in_front():
-                browser.win.bring_to_front(window, browser.BROWSERS)
-            browser.win.roll(browser.BROWSERS, window, amount)
-        except browser.win.NotInFront:
-            return "Click on your browser to scroll"
+            window = win.find_window(browser.BROWSERS)
+            if window is None:
+                return "Open something to scroll"
+            try:
+                win.bring_to_front(window, browser.BROWSERS)
+            except win.NotInFront:
+                return "Click on the window to scroll"
+        window = win.front_window()
+        if not window:
+            return "Click on the window to scroll"
+        win.roll(window, amount)
         browser.hide_numbers()
         return "Scrolling up" if amount > 0 else "Scrolling down"
 
@@ -745,9 +749,13 @@ def hand_control(on=None):
     if not ready:
         return ActionResult(True, "Hand control is still starting. Watch for its label.")
     return ActionResult(
-        True, "The camera is on. Two fingers scroll, an open palm pauses, "
-        "and a pinch changes the volume."
+        True, "The camera is on. One finger scrolls up, two fingers scroll down, "
+        "and an open palm pauses."
     )
+
+
+def camera_off():
+    return hand_control(False)
 
 
 # ==================================================
@@ -1013,6 +1021,7 @@ ACTIONS = {
     "browser_key": browser_key,
     "press_enter": press_enter,
     "hand_control": hand_control,
+    "camera_off": camera_off,
     "open_project": open_project,
     "set_reminder": set_reminder,
     "list_reminders": list_reminders,
@@ -1112,6 +1121,7 @@ TOOLS = [
           {"fact": {"type": "string", "description": "One short sentence, in the "
                     "user's words, e.g. 'My favourite language is Python'"}},
           ["fact"]),
+    _tool("camera_off", "Turn off the camera and hand gesture control."),
     _tool("list_memories", "List every saved fact about the user."),
     _tool("forget_fact", "Erase a saved fact.",
           {"about": {"type": "string",
@@ -1339,6 +1349,40 @@ def _browser_command(command, lowered):
     return None
 
 
+_HAND_WORDS = r"(?:hand|gesture|camera|webcam|\bcam\b)"
+_OFF_WORDS = r"\b(?:off|turn of|stop|close|disable|end|exit|quit|kill|shut)\b"
+
+
+def _hand_command(lowered):
+    """Turn hand control on or off."""
+
+    if len(lowered.split()) > 9 or _SECOND_REQUEST.search(lowered):
+        return None
+
+    # The camera must be easy to turn off, so while it is on, anything that
+    # sounds like it will do. "Hand" is often heard as "and" or "hang".
+    if hands.is_on() and re.search(_OFF_WORDS, lowered) and (
+        re.search(_HAND_WORDS, lowered)
+        or re.fullmatch(r"(?:\w+ )?turn (?:off|of) (?:the )?\w+ controls?", lowered)
+    ):
+        return execute_action("hand_control", {"on": False})
+
+    match = re.fullmatch(
+        r"(?:(?:okay|ok|so|hey) )?"
+        r"(?:(turn on|switch on|start|enable|open|turn off|turn of|switch off|stop|close|disable) )?"
+        r"(?:the |my )?(?:hands?|gestures?|hand gestures?)"
+        r" ?(?:controls?|tracking|gestures?|mode)(?: (on|off))?(?: (?:now|again))?", lowered
+    )
+    if match:
+        choice = match.group(2) or match.group(1)
+        return execute_action("hand_control", {
+            "on": choice in ("on", "turn on", "switch on", "start", "enable", "open")
+            if choice else None})
+    if re.fullmatch(r"(?:turn off|switch off|stop|close) (?:the |my )?(?:web)?cam(?:era)?", lowered):
+        return execute_action("hand_control", {"on": False})
+    return None
+
+
 def handle_command(text):
     command = clean_phrase(text)
     lowered = command.lower()
@@ -1359,18 +1403,9 @@ def handle_command(text):
     if LOOK.fullmatch(lowered):
         return execute_action("look_at_screen")
 
-    match = re.fullmatch(
-        r"(?:(turn on|switch on|start|enable|turn off|switch off|stop|disable) )?"
-        r"(?:the |my )?(?:hands?|gestures?|hand gestures?)"
-        r" ?(?:controls?|tracking|gestures?|mode)(?: (on|off))?", lowered
-    )
-    if match:
-        choice = match.group(2) or match.group(1)
-        return execute_action("hand_control", {
-            "on": choice in ("on", "turn on", "switch on", "start", "enable")
-            if choice else None})
-    if re.fullmatch(r"(?:turn off|switch off|stop|close) (?:the |my )?camera", lowered):
-        return execute_action("hand_control", {"on": False})
+    result = _hand_command(lowered)
+    if result:
+        return result
 
     result = _browser_command(command, lowered)
     if result:

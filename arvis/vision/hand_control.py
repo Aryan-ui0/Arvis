@@ -8,15 +8,23 @@ import threading
 import time
 
 from arvis.vision import hand_tracker
-from arvis.vision.gestures import Gestures
+from arvis.vision.gestures import NAMES, Gestures
 
 LOOKS_PER_SECOND = 15
 RESTING_LOOKS = 5      # to save battery while there is no hand
 REST_AFTER = 5         # seconds
 START_SECONDS = 30     # the first time, the model has to download
+VIEW_WIDTH = 400       # pixels, for the window
+
+BONES = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9),
+         (9, 10), (10, 11), (11, 12), (9, 13), (13, 14), (14, 15), (15, 16),
+         (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 
 # Set by the window. Called with what to show, or "" when the camera is off.
 show_status = None
+
+# The latest picture for the window, mirrored, with the hand drawn on it.
+picture = None
 
 _lock = threading.Lock()
 _thread = None
@@ -51,10 +59,25 @@ def _open_camera(number):
     raise CameraProblem
 
 
+def _draw(frame, points):
+    """Make the picture that the window shows."""
+    import cv2
+    scale = VIEW_WIDTH / frame.shape[1]
+    view = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    if points is not None:
+        spots = [tuple(int(value) for value in point) for point in points * scale]
+        for a, b in BONES:
+            cv2.line(view, spots[a], spots[b], (255, 231, 84), 2, cv2.LINE_AA)
+        for spot in spots:
+            cv2.circle(view, spot, 3, (255, 255, 255), -1, cv2.LINE_AA)
+    return cv2.cvtColor(cv2.flip(view, 1), cv2.COLOR_BGR2RGB)
+
+
 def _watch(camera, tracker, act, minutes, stop):
+    global picture
     gestures = Gestures()
     last_hand = time.monotonic()
-    last_look = 0.0
+    last_look = last_view = 0.0
     missed = 0
     shown = None
     shown_until = 0.0
@@ -69,15 +92,19 @@ def _watch(camera, tracker, act, minutes, stop):
         missed = 0
 
         now = time.monotonic()
-        resting = now - last_hand > REST_AFTER
-        if now - last_look < 1 / (RESTING_LOOKS if resting else LOOKS_PER_SECOND) - 0.01:
+        if now - last_view < 1 / LOOKS_PER_SECOND - 0.01:
             continue
-        last_look = now
-        ok, picture = camera.retrieve()
+        ok, frame = camera.retrieve()
         if not ok:
             continue
+        last_view = now
+        if now - last_hand > REST_AFTER and now - last_look < 1 / RESTING_LOOKS - 0.01:
+            picture = _draw(frame, None)
+            continue
+        last_look = now
 
-        points = tracker.find(picture)
+        points = tracker.find(frame)
+        picture = _draw(frame, points)
         if points is not None:
             last_hand = now
         elif now - last_hand > minutes * 60 > 0:
@@ -85,7 +112,8 @@ def _watch(camera, tracker, act, minutes, stop):
             return
 
         text = None
-        for name, amount in gestures.update(points, picture.shape[1], now):
+        for name, amount in gestures.update(
+                points, frame.shape[1], now, tracker.spatial):
             if stop.is_set():
                 return
             text = act(name, amount) or text
@@ -94,15 +122,17 @@ def _watch(camera, tracker, act, minutes, stop):
         elif now < shown_until:
             continue
         else:
-            text = "I see your hand" if points is not None else "Hand control is on"
+            text = NAMES.get(gestures.shape, "Show me your hand")
         if text != shown:
             shown = text
             _show(text)
 
 
 def _run(act, number, minutes, stop, ready, problem):
+    global picture
     camera = None
     try:
+        _show("Starting...")
         tracker = hand_tracker.HandTracker(hand_tracker.download())
         if stop.is_set():
             return
@@ -116,6 +146,7 @@ def _run(act, number, minutes, stop, ready, problem):
         stop.set()
         if camera is not None:
             camera.release()
+        picture = None
         _show("")
         ready.set()
 
@@ -142,6 +173,11 @@ def turn_on(act, camera=0, minutes=3):
     if problem:
         raise problem[0]
     return done
+
+
+def ask_to_stop():
+    """Stop watching, without waiting for it."""
+    _stop.set()
 
 
 def turn_off():
