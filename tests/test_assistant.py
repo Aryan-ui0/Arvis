@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
@@ -123,6 +124,11 @@ class AssistantTests(unittest.TestCase):
         self.run_.return_value = MagicMock(returncode=0)
         patch.object(control.os, "startfile", create=True).start()
         patch.object(control, "find_chrome", return_value="chrome.exe").start()
+        patch.object(control.open_windows, "find", side_effect=lambda name, *_: (
+            self.chrome if name == "chrome" else [])).start()
+        self.chrome = [7]  # its open windows
+        patch.object(control.open_windows, "show", return_value=True).start()
+        self.close = patch.object(control.open_windows, "close", return_value=True).start()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.reminders = Reminders(os.path.join(folder.name, "data", "reminders.json"))
@@ -145,11 +151,11 @@ class AssistantTests(unittest.TestCase):
         return [value for event, value in self.events if event == who]
 
     def closed(self):
-        """Apps ARVIS tried to close (other libraries use subprocess too)."""
-        commands = [c.args[0] for c in self.run_.call_args_list if c.args]
-        return [c[-1] for c in commands if c[0] == "taskkill"]
+        """Windows ARVIS closed."""
+        return [window for done in self.close.call_args_list for window in done.args[0]]
 
     def test_command_result_is_not_sent_as_the_user(self):
+        self.chrome = []
         voice.handle_input("open chrome")
         self.assertEqual(self.said("user"), ["open chrome"])
         self.assertEqual(self.said(), ["Opened chrome."])
@@ -188,7 +194,7 @@ class AssistantTests(unittest.TestCase):
         self.assertEqual(self.closed(), [])
         self.assertIn("Say yes", self.said()[-1])
         voice.handle_input("Yes.")
-        self.assertEqual(self.closed(), ["chrome.exe"])
+        self.assertEqual(self.closed(), [7])
 
     def test_anything_but_yes_cancels(self):
         for answer in ("No, don't.", "what time is it"):
@@ -323,8 +329,66 @@ class AssistantTests(unittest.TestCase):
 
     def test_model_knows_the_time(self):
         FakeGroq.replies = [words("Now.")]
-        voice.handle_input("what time is it")
-        self.assertIn(time.strftime("%Y"), FakeGroq.requests[0]["messages"][0]["content"])
+        voice.handle_input("how long until midnight")
+        self.assertIn(time.strftime("%Y"), FakeGroq.requests[0]["messages"][-1]["content"])
+
+    def test_requests_begin_the_same_way(self):
+        """Groq only gives the free reuse if everything before the question is
+        exactly the same as last time."""
+        FakeGroq.replies = [words("One."), words("Two.")]
+        voice.handle_input("tell me a joke")
+        with patch.object(voice, "datetime") as clock:
+            clock.now.return_value = datetime(2031, 5, 6, 7, 8)
+            voice.handle_input("another joke")
+        first, second = FakeGroq.requests
+        self.assertEqual(first["tools"], second["tools"])
+        self.assertEqual(first["messages"][0], second["messages"][0])
+        self.assertIn("07:08", second["messages"][-1]["content"])
+        self.assertNotIn("local time", voice.history[-2]["content"])
+
+    def test_quiet_words_get_no_answer(self):
+        for text in ("Stop.", "Okay, stop talking.", "shut up", "Be quiet!", "never mind", "stop stop"):
+            self.events.clear()
+            voice.handle_input(text)
+            self.assertEqual(self.said(), ["Okay."], text)
+        self.assertEqual(FakeGroq.requests, [])
+        # But this is a real request.
+        voice.handle_input("stop the music")
+        self.assertNotEqual(self.said()[-1], "Okay.")
+        self.assertEqual(FakeGroq.requests, [])
+
+    def test_say_that_again(self):
+        FakeGroq.replies = [words("Paris is the capital.")]
+        voice.handle_input("what's the capital of France")
+        voice.handle_input("say that again")
+        voice.handle_input("sorry, I didn't catch that")
+        self.assertEqual(self.said()[-2:], ["Paris is the capital."] * 2)
+
+    def test_only_the_name(self):
+        for text in ("Hey Jarvis.", "Jarvis?", "Okay Jarvis"):
+            voice.handle_input(text)
+            self.assertEqual(self.said()[-1], voice.WAKE_REPLY)
+
+    def test_ways_to_say_yes(self):
+        for text, yes in (("yes", 1), ("Yeah, sure.", 1), ("yes please", 1), ("yes, close them", 1),
+                          ("yes but not now", 0), ("yesterday", 0), ("okay do it", 1), ("sure thing buddy", 0)):
+            self.assertEqual(bool(voice.YES.fullmatch(
+                voice.re.sub(r"[,.!?]", "", voice.clean_phrase(text).lower()))), bool(yes), text)
+
+    def test_shutting_down_needs_a_yes_from_the_user(self):
+        result = voice.run_tool_call({"name": "laptop_power", "arguments": '{"action": "shut down"}'})
+        self.assertFalse(result.ok)
+        voice.handle_input("shut down my laptop")
+        self.assertIn("Say yes", self.said()[-1])
+        self.assertEqual(self.closed(), [])
+        self.run_.assert_not_called()
+        voice.handle_input("no")
+        self.run_.assert_not_called()
+        voice.handle_input("restart the computer")
+        voice.handle_input("yes")
+        self.assertEqual(self.run_.call_args.args[0][:2], ["shutdown", "/r"])
+        voice.handle_input("cancel shutdown")
+        self.assertEqual(self.run_.call_args.args[0], ["shutdown", "/a"])
 
     # Looking at the screen
 
@@ -400,6 +464,7 @@ class AssistantTests(unittest.TestCase):
         return sent, say
 
     def test_wake_word_with_a_command(self):
+        self.chrome = []
         _, say = self.wake("Hey, Jarvis, open Chrome.")
         self.assertTrue(voice.active)
         self.assertEqual(say.call_args.args[0], "Opened chrome.")
@@ -422,6 +487,7 @@ class AssistantTests(unittest.TestCase):
             self.assertEqual(self.events[-1], ("state", "DEAFENED"))
 
     def test_misheard_name_is_accepted_when_the_laptop_is_sure(self):
+        self.chrome = []
         for text, after, reply in (("Page R this open Chrome.", "Open Chrome.", "Opened chrome."),
                                    ("Page R this. What's up?", "", "What do you need")):
             sent, say = self.wake(text, score=0.95, after=after)
@@ -719,6 +785,45 @@ class PlaybackTests(AssistantTests):
         self.speaker.start()
         self.addCleanup(self.speaker.join)
         self.addCleanup(self.stop.set)
+
+    def test_short_lines_are_kept(self):
+        asked = []
+
+        async def fake_voice(text):
+            asked.append(text)
+            return b"mp3"
+
+        with patch.object(voice, "generate_voice", fake_voice), \
+                patch.object(voice, "spoken_lines", voice.OrderedDict()):
+            voice.prepare_replies()
+            before = len(asked)
+            voice.say(voice.WAKE_REPLY)
+            self.assertEqual(len(asked), before)     # straight from memory
+            voice.get_speech("A long one. " * 20)
+            voice.get_speech("A long one. " * 20)
+            self.assertEqual(len(asked), before + 2)
+            for number in range(100):
+                voice.get_speech(f"Line {number}.")
+            self.assertLessEqual(len(voice.spoken_lines), voice.SPOKEN_LINES)
+
+    def test_windows_voice_without_internet(self):
+        tries = []
+
+        async def no_internet(text):
+            tries.append(text)
+            raise OSError("no internet")
+
+        with patch.object(voice, "generate_voice", no_internet), \
+                patch.object(voice, "offline_until", 0.0), \
+                patch.object(voice, "spoken_lines", voice.OrderedDict()), \
+                patch.object(voice.offline_voice, "speak",
+                             return_value=np.ones(800, np.int16)) as speak:
+            voice.say("First one. Second one.")
+            self.assertEqual(speak.call_count, 2)
+            self.assertEqual(len(tries), 1)          # doesn't keep waiting for it
+            self.assertEqual(len(voice.spoken_lines), 0)
+            speak.side_effect = OSError("no voice")
+            voice.say("Third.")                      # silent, but nothing breaks
 
     def play(self):
         while not self.stop.is_set():

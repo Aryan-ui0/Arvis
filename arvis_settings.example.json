@@ -10,7 +10,8 @@
     "daddy's home": "Welcome home. What are we doing?",
     "i need you": "I'm here. What do you need?"
   },
-  "auto_sleep_minutes": 0,
+  "hear_whispers": true,
+  "auto_sleep_minutes": 5,
   "city": "Delhi",
   "stay_in_tray": false,
   "hotkey": "ctrl+alt+j",

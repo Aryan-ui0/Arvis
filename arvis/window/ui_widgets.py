@@ -1,11 +1,12 @@
 """The drawn and reusable pieces of the ARVIS window."""
 
+import html
 import math
 from collections import deque
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QGuiApplication, QImage, QPainter, QPainterPath, QPen, QRadialGradient, QTextOption
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 CYAN = "#54e7ff"
 GREEN = "#54e6b0"
@@ -19,6 +20,7 @@ STATE_COLORS = {
     "LISTENING": CYAN,
     "THINKING": VIOLET,
     "SPEAKING": GREEN,
+    "TYPING": AMBER,
     "TEXT ONLY": AMBER,
     "MIC OFF": SLATE,
     "STANDBY": SLATE,
@@ -61,7 +63,7 @@ class Orb(QWidget):
         if not self.isVisible() or self.window().isMinimized():
             return
         microphone, voice = self.level_source()
-        target = {"SPEAKING": voice, "LISTENING": microphone,
+        target = {"SPEAKING": voice, "LISTENING": microphone, "TYPING": microphone,
                   "DEAFENED": microphone * 0.5}.get(self.state, 0.0)
         # Quiet speech should still be visible.
         target = min(1.0, target) ** 0.5
@@ -301,6 +303,191 @@ class ListRow(QFrame):
         row.addWidget(button, alignment=Qt.AlignmentFlag.AlignTop)
 
 
+class CameraView(QWidget):
+    """The live camera picture. It is only kept while it is on the screen."""
+
+    # Called for the latest picture, as rows of red, green and blue, or None.
+    source = None
+    # True while a screenshot is taken, so your camera is never in it.
+    covered = False
+
+    def __init__(self, width):
+        super().__init__()
+        # It gets smaller when the window has less room.
+        self.setMinimumSize(width // 2, width * 3 // 8)
+        self.setMaximumSize(width, width * 3 // 4)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.wanted = QSize(width, width * 3 // 4)
+        self.image = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+
+    def sizeHint(self):
+        return self.wanted
+
+    def showEvent(self, event):
+        self.timer.start(66)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        self.image = None
+
+    def refresh(self):
+        source = CameraView.source
+        picture = source() if source and not CameraView.covered else None
+        if picture is None:
+            self.image = None
+        else:
+            height, width = picture.shape[:2]
+            self.image = QImage(
+                picture.data, width, height, width * 3, QImage.Format.Format_RGB888
+            ).copy()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing
+                         | QPainter.RenderHint.SmoothPixmapTransform)
+        shown = self.image.size() if self.image else self.wanted
+        size = shown.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        area = QRectF((self.width() - size.width()) / 2, (self.height() - size.height()) / 2,
+                      size.width(), size.height())
+        shape = QPainterPath()
+        shape.addRoundedRect(area.adjusted(1, 1, -1, -1), 10, 10)
+        p.fillPath(shape, QColor("#050c16"))
+        if self.image is not None:
+            p.setClipPath(shape)
+            p.drawImage(area, self.image)
+            p.setClipping(False)
+        p.setPen(QPen(QColor("#24506b"), 1))
+        p.drawPath(shape)
+        p.end()
+
+
+class HandPreview(QWidget):
+    """A small camera view in the corner, on top of every app while it is on."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+        self.view = CameraView(200)
+        self.text = QLabel()
+        self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.text.setStyleSheet("color: #d8fbff; font-size: 12px; font-weight: 600;")
+        layout.addWidget(self.view)
+        layout.addWidget(self.text)
+
+    def show_status(self, text):
+        if not text:
+            self.hide()
+            return
+        self.text.setText(f"<span style='color:#ff6b6b'>\u25cf</span>&nbsp; {text}")
+        if not self.isVisible():
+            self.adjustSize()
+            corner = QGuiApplication.primaryScreen().availableGeometry().bottomRight()
+            self.move(corner.x() - self.width() - 20, corner.y() - self.height() - 20)
+            self.show()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(CYAN), 1))
+        p.setBrush(QColor("#0b1826"))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 14, 14)
+        p.end()
+
+
+class PointerRing(QWidget):
+    """A ring around the pointer while the finger mouse is on."""
+
+    SIZE = 54
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.flash = 0.0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.follow)
+
+    def show_status(self, text, pointing):
+        """Shown while the finger is pointing. It fills for a moment on a click."""
+        if not (pointing and text in ("Pointing", "Pinch", "Click!")):
+            self.timer.stop()
+            self.hide()
+            return
+        if text == "Click!":
+            self.flash = 1.0
+        if not self.isVisible():
+            self.follow()
+            self.show()
+            self.timer.start(16)
+
+    def follow(self):
+        self.move(QCursor.pos() - QPoint(self.SIZE // 2, self.SIZE // 2))
+        if self.flash > 0:
+            self.flash = max(0.0, self.flash - 0.06)
+            self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle = QPointF(self.SIZE / 2, self.SIZE / 2)
+        radius = self.SIZE / 2 - 5 - 8 * self.flash
+        fill = QColor(CYAN)
+        fill.setAlpha(int(40 + 150 * self.flash))
+        p.setBrush(fill)
+        # A dark edge keeps it visible on white pages.
+        p.setPen(QPen(QColor(6, 36, 51, 200), 5))
+        p.drawEllipse(middle, radius, radius)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(CYAN), 2.5))
+        p.drawEllipse(middle, radius, radius)
+        p.end()
+
+
+class TypingLabel(QWidget):
+    """Shows on top of everything that ARVIS is typing what it hears."""
+
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+                         | Qt.WindowType.WindowTransparentForInput
+                         | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 9, 18, 9)
+        self.text = QLabel()
+        self.text.setStyleSheet("color: #d8fbff; font-size: 13px; font-weight: 600;")
+        layout.addWidget(self.text)
+
+    def show_status(self, on, problem=""):
+        if not on:
+            self.hide()
+            return
+        color = AMBER if problem else GREEN
+        text = problem or "Typing what you say. Say \"stop typing\" to finish"
+        self.text.setText(f"<span style='color:{color}'>\u25cf</span>&nbsp; {html.escape(text)}")
+        self.adjustSize()
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(screen.center().x() - self.width() // 2, screen.top() + 14)
+        self.show()
+
+    paintEvent = HandPreview.paintEvent
+
+
 class NumberLabels(QWidget):
     """Numbers drawn over the browser. The mouse goes straight through them."""
 
@@ -356,3 +543,59 @@ class NumberLabels(QWidget):
             p.drawRoundedRect(box, 5, 5)
             p.drawText(box, Qt.AlignmentFlag.AlignCenter, str(number))
         p.end()
+
+
+class PracticeDialog(QDialog):
+    """Shows the sentences to read while ARVIS learns the user's voice."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Teach ARVIS your voice")
+        self.setObjectName("settings")
+        self.setMinimumWidth(520)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 24, 28, 22)
+        layout.setSpacing(14)
+
+        self.count = QLabel()
+        self.count.setObjectName("sectionTitle")
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        self.bar.setStyleSheet(
+            f"QProgressBar {{background: #14283c; border: 0; border-radius: 3px;}}"
+            f"QProgressBar::chunk {{background: {CYAN}; border-radius: 3px;}}")
+        self.note = QLabel()
+        self.note.setObjectName("rowDetail")
+        self.sentence = QLabel()
+        self.sentence.setWordWrap(True)
+        self.sentence.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.sentence.setMinimumHeight(110)
+        self.sentence.setStyleSheet("font-size: 23px; font-weight: 600; color: #f4feff;")
+        self.problem = QLabel()
+        self.problem.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.problem.setStyleSheet(f"color: {AMBER}; font-weight: 600;")
+        tip = QLabel("Read it, then wait a second. It goes on by itself. "
+                     "Only you should talk. The recordings are not saved.")
+        tip.setObjectName("rowDetail")
+        tip.setWordWrap(True)
+        cancel = QPushButton("Cancel")
+        cancel.setObjectName("secondaryButton")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        for item in (self.count, self.bar, self.note, self.sentence, self.problem, tip):
+            layout.addWidget(item)
+        layout.addWidget(cancel, 0, Qt.AlignmentFlag.AlignRight)
+
+    def update_step(self, step):
+        if step.get("loading"):
+            self.count.setText("GETTING READY")
+            self.sentence.setText("Downloading the voice model, 26 MB...")
+            self.bar.setValue(0)
+            return
+        self.count.setText(f"{step['step']} OF {step['total']}")
+        self.bar.setRange(0, step["total"])
+        self.bar.setValue(step["step"] - 1)
+        self.note.setText(step["note"])
+        self.sentence.setText(f"\u201c{step['text']}\u201d")
+        self.problem.setText(step["problem"])

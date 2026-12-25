@@ -8,7 +8,7 @@ from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QImage, QImageReader, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow,
-    QPushButton, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget
+    QPushButton, QSizePolicy, QScrollArea, QStackedWidget, QToolButton, QVBoxLayout, QWidget
 )
 
 try:
@@ -20,7 +20,7 @@ from arvis.control import computer_control as control
 from arvis.window.ui_settings import SettingsDialog
 from arvis.window.ui_widgets import (
     AMBER, CYAN, GREEN, MUTED, STATE_COLORS, WHITE, ChatBubble, Gauge, ListRow, Orb,
-    ThinkingDots
+    CameraView, ThinkingDots
 )
 
 BG = "#060d18"
@@ -39,6 +39,7 @@ QUICK_ACTIONS = (
     ("5 min timer", "set a timer for 5 minutes"),
     ("Weather", "what's the weather"),
     ("Today's news", "what are the top news stories today"),
+    ("Hand control", "hand control"),
 )
 
 
@@ -64,6 +65,8 @@ def greeting(hour):
 
 class MainWindow(QMainWindow):
     user_message = Signal(str)
+    camera_off_requested = Signal()
+    learn_voice_requested = Signal()
     microphone_requested = Signal(bool)
     stop_requested = Signal()
     wake_requested = Signal()
@@ -114,7 +117,11 @@ class MainWindow(QMainWindow):
         content.setSpacing(16)
         content.addWidget(self._build_left())
         content.addWidget(self._build_center(), 1)
-        content.addWidget(self._build_chat())
+        right = QVBoxLayout()
+        right.setSpacing(16)
+        right.addWidget(self._build_camera())
+        right.addWidget(self._build_chat(), 1)
+        content.addLayout(right)
         main.addLayout(content, 1)
 
         footer = QHBoxLayout()
@@ -244,6 +251,39 @@ class MainWindow(QMainWindow):
         box.addLayout(controls)
         self.set_state(self.state)
         return panel
+
+    def _build_camera(self):
+        """Only there while the camera is on."""
+        self.camera_panel, box = self._panel(
+            "CAMERA", ("Turn off", self.camera_off_requested.emit))
+        self.camera_text = QLabel()
+        self.camera_text.setObjectName("rowTitle")
+        self.camera_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        view = CameraView(300)
+        box.addWidget(view, 1)
+        box.addWidget(self.camera_text)
+        self.camera_tips = self._hint(self.GESTURE_TIPS)
+        self.camera_tips.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(self.camera_tips)
+        self.mouse_button = self._button(
+            "Finger mouse", "chip", lambda: self.send_text("finger mouse"))
+        box.addWidget(self.mouse_button)
+        self.camera_panel.setFixedWidth(340)
+        self.camera_panel.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
+        self.camera_panel.hide()
+        return self.camera_panel
+
+    GESTURE_TIPS = ("1 finger: up  \u00b7  2: down  \u00b7  3: next tab\n"
+                    "Palm: pause  \u00b7  pinch: volume  \u00b7  fist: quiet")
+    MOUSE_TIPS = ("Point: move  \u00b7  touch with thumb: click\n"
+                  "2 fingers: down  \u00b7  3: up  \u00b7  fist: quiet")
+
+    def show_camera(self, text, mouse=False):
+        """Show what the camera sees and understood. Empty when it is off."""
+        self.camera_tips.setText(self.MOUSE_TIPS if mouse else self.GESTURE_TIPS)
+        self.mouse_button.setText("Back to gestures" if mouse else "Finger mouse")
+        self.camera_text.setText(text)
+        self.camera_panel.setVisible(bool(text))
 
     def _build_chat(self):
         panel, box = self._panel("CONVERSATION", ("Clear", self.clear_chat))
@@ -562,6 +602,7 @@ class MainWindow(QMainWindow):
             "MIC OFF": "I can't hear you. You can still type.",
             "TEXT ONLY": "No microphone or speaker. Type to me instead.",
             "LISTENING": "Go ahead. Click the orb to send me to sleep.",
+            "TYPING": "Typing what you say. Click the orb to stop.",
             "THINKING": "Working on it...",
             "SPEAKING": "Click the orb or talk over me to stop",
         }.get(self.state, ""))
@@ -575,7 +616,7 @@ class MainWindow(QMainWindow):
             self.stop_assistant()
         elif self.state == "MIC OFF":
             self.toggle_microphone()
-        elif self.state in ("DEAFENED", "LISTENING"):
+        elif self.state in ("DEAFENED", "LISTENING", "TYPING"):
             self.wake_requested.emit()
 
     def toggle_microphone(self):
@@ -598,6 +639,7 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         dialog = SettingsDialog(control.SETTINGS, self)
         dialog.preview = self.preview_requested.emit
+        dialog.learn = self.learn_voice_requested.emit
         dialog.exec()
 
     # ==================================================

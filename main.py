@@ -1,10 +1,11 @@
+import json
 import os
 import sys
 import threading
 import traceback
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QRadialGradient
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from arvis.voice import arvis_voice
@@ -13,7 +14,8 @@ from arvis.control import desktop
 from arvis.control import browser
 from arvis.paths import ROOT
 from arvis.window.arvis_ui import MainWindow
-from arvis.window.ui_widgets import NumberLabels
+from arvis.vision import hand_control
+from arvis.window.ui_widgets import CameraView, HandPreview, NumberLabels, PointerRing, PracticeDialog, TypingLabel
 
 
 class UIEventBridge(QObject):
@@ -23,6 +25,7 @@ class UIEventBridge(QObject):
     look_finished = Signal()
     hotkey_pressed = Signal()
     labels_changed = Signal(object)
+    hands_changed = Signal(str)
 
 
 class ARVISWindow(MainWindow):
@@ -75,6 +78,7 @@ class ARVISWindow(MainWindow):
         self.hide()
         if self.tray:
             self.tray.hide()
+        hand_control.turn_off()
         arvis_voice.request_shutdown()
         if self.worker_thread.is_alive():
             self.worker_thread.join(timeout=6)
@@ -91,22 +95,6 @@ class ARVISWindow(MainWindow):
             return
         event.accept()
         self.quit()
-
-
-def make_icon():
-    picture = QPixmap(64, 64)
-    picture.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(picture)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    shade = QRadialGradient(24, 22, 40)
-    shade.setColorAt(0, QColor("#f4feff"))
-    shade.setColorAt(0.35, QColor("#54e7ff"))
-    shade.setColorAt(1, QColor("#0b3a5a"))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(shade)
-    painter.drawEllipse(4, 4, 56, 56)
-    painter.end()
-    return QIcon(picture)
 
 
 def keep_a_log():
@@ -149,7 +137,7 @@ def main():
         return
     instance.listen()
 
-    app.setWindowIcon(make_icon())
+    app.setWindowIcon(QIcon(os.path.join(ROOT, "assets", "arvis.ico")))
     # The window decides, because it may only be hidden.
     app.setQuitOnLastWindowClosed(False)
 
@@ -180,13 +168,29 @@ def main():
     window.stop_requested.connect(arvis_voice.stop_speaking)
     window.wake_requested.connect(arvis_voice.toggle_awake)
     window.preview_requested.connect(arvis_voice.preview_voice)
+    window.learn_voice_requested.connect(arvis_voice.ask_for_practice)
     window.orb.level_source = arvis_voice.get_sound_levels
+
+    lessons = PracticeDialog(window)
+    lessons.rejected.connect(arvis_voice.cancel_practice)
+
+    typing_label = TypingLabel()
+
+    def show_practice(step):
+        if step.get("closed"):
+            lessons.hide()  # unlike closing it, this doesn't cancel anything
+            return
+        lessons.update_step(step)
+        if not lessons.isVisible():
+            window.bring_to_front()
+            lessons.show()
 
     def handle_engine_event(event, value):
         if event == "state":
             window.set_state(value)
             statuses = {
                 "LISTENING": "ARVIS CORE  /  VOICE ENGINE ONLINE",
+                "TYPING": "ARVIS CORE  /  TYPING FOR YOU",
                 "THINKING": "ARVIS CORE  /  PROCESSING",
                 "SPEAKING": "ARVIS CORE  /  SPEAKING",
                 "STANDBY": "ARVIS CORE  /  STANDBY",
@@ -199,6 +203,13 @@ def main():
             window.add_message("You", value, True)
         elif event in ("assistant", "notice"):
             window.add_arvis_reply(value)
+        elif event == "practice":
+            show_practice(json.loads(value))
+        elif event == "typing":
+            status = json.loads(value)
+            typing_label.show_status(status["on"], status["problem"])
+        elif event == "stranger":
+            window.footer_status.setText("ARVIS CORE  /  HEARD ANOTHER VOICE")
         elif event == "attention":
             # Flashes the taskbar button if the window is in the background.
             QApplication.alert(window)
@@ -210,14 +221,18 @@ def main():
     saved_state = []
 
     def make_way(ready):
+        CameraView.covered = True  # pictures of you stay out of screenshots
         if window.isActiveWindow():
             saved_state.append(window.windowState())
             window.showMinimized()
             QTimer.singleShot(500, ready.set)  # let the animation finish
+        elif hand_control.is_on():
+            QTimer.singleShot(200, ready.set)
         else:
             ready.set()
 
     def come_back():
+        CameraView.covered = False
         if saved_state:
             state = saved_state.pop()
             window.setWindowState(state & ~Qt.WindowState.WindowMinimized)
@@ -234,6 +249,31 @@ def main():
         lambda areas: labels.show_areas(areas, browser.NUMBERS_SECONDS)
     )
     browser.show_labels = bridge.labels_changed.emit
+
+    # Shows that the camera is on, and what it understood.
+    preview = HandPreview()
+    ring = PointerRing()
+    CameraView.source = lambda: hand_control.picture
+
+    def show_hands(text=None):
+        text = window.camera_text.text() if text is None else text
+        window.show_camera(text, hand_control.mouse)
+        ring.show_status(text, hand_control.is_pointing())
+        # In ARVIS's own window the camera is already in view.
+        preview.show_status("" if window.isActiveWindow() else text)
+
+    bridge.hands_changed.connect(show_hands)
+    app.focusWindowChanged.connect(lambda _: show_hands())
+    window.camera_off_requested.connect(hand_control.ask_to_stop)
+    hand_control.show_status = bridge.hands_changed.emit
+
+    def stop_talking():
+        talking = arvis_voice.speaking_event.is_set()
+        if talking:
+            arvis_voice.stop_speaking()
+        return talking
+
+    computer_control.stop_talking = stop_talking
 
     bridge.look_started.connect(make_way)
     bridge.look_finished.connect(come_back)

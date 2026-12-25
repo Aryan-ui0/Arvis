@@ -32,8 +32,15 @@ DEFAULTS = {
         "daddy's home": "Welcome home. What are we doing?",
         "i need you": "I'm here. What do you need?"
     },
+    # Only reply to your voice. Say "learn my voice" first. A higher strictness
+    # (up to 10) lets fewer other people through but may ignore you more often.
+    "voice_lock": False,
+    "voice_strictness": 0,
+    # Hear quiet voices and whispers. Turn it off if ARVIS reacts to a quiet TV or
+    # to people talking further away.
+    "hear_whispers": True,
     # Go back to waiting for "Hey Jarvis" after this many quiet minutes. 0 = never.
-    "auto_sleep_minutes": 0,
+    "auto_sleep_minutes": 5,
     # Your city, for "what's the weather?".
     "city": "",
     # The Gemini model used when Groq's free limit is used up. It needs a
@@ -45,6 +52,10 @@ DEFAULTS = {
     "hotkey": "ctrl+alt+j",
     # Let ARVIS click, type and scroll in your browser when you ask.
     "browser_control": True,
+    # Which camera hand control uses (0 is the first), and after how many
+    # minutes without a hand the camera turns itself off. 0 = never.
+    "camera": 0,
+    "hand_control_minutes": 3,
     # The Groq model that looks at the screen.
     "vision_model": "qwen/qwen3.8-27b",
     # Extra folders to look for projects in.

@@ -21,7 +21,14 @@ class ControlTests(unittest.TestCase):
         self.keys = patch.object(control, "_press_key").start()
         patch.object(control, "find_chrome", return_value="chrome.exe").start()
         patch.object(control, "find_vscode", return_value="Code.exe").start()
+        self.windows = patch.object(control.open_windows, "find", side_effect=lambda name, *_: (
+            [7] if name == "chrome" and self.close_test() else [])).start()
+        self.close = patch.object(control.open_windows, "close", return_value=True).start()
         self.addCleanup(patch.stopall)
+
+    def close_test(self):
+        """Chrome is only open in the tests about closing."""
+        return "clos" in self.id() or "confirm" in self.id()
 
     def url(self):
         return self.browser.call_args.args[0]
@@ -101,20 +108,25 @@ class ControlTests(unittest.TestCase):
     def test_closing_needs_confirmation(self):
         result = control.handle_command("close chrome")
         self.assertTrue(result.needs_confirmation)
-        self.run_.assert_not_called()
+        self.close.assert_not_called()
         name, arguments = result.action
-        self.assertTrue(control.execute_action(name, arguments, confirmed=True).ok)
-        self.assertEqual(self.run_.call_args.args[0], ["taskkill", "/IM", "chrome.exe"])
+        self.assertEqual(control.execute_action(name, arguments, confirmed=True).message,
+                         "Closed chrome.")
+        self.close.assert_called_once_with([7])
+        self.close.return_value = False
+        self.assertIn("still open", control.execute_action(name, arguments, confirmed=True).message)
 
     def test_model_cannot_confirm_for_the_user(self):
         result = control.execute_action("close_application", {"name": "chrome", "confirmed": True})
         self.assertTrue(result.needs_confirmation)
-        self.run_.assert_not_called()
+        self.close.assert_not_called()
 
     def test_unlisted_actions_and_apps_are_refused(self):
         self.assertFalse(control.execute_action("delete_files", {}).ok)
-        self.assertFalse(control.execute_action("open_application", {"name": "regedit"}).ok)
-        self.assertFalse(control.execute_action("close_application", {"name": "file explorer"}, confirmed=True).ok)
+        with patch.object(control.apps, "installed", return_value={"Discord": "d.lnk"}):
+            self.assertFalse(control.execute_action("open_application", {"name": "regedit"}).ok)
+        self.assertFalse(control.execute_action("close_application", {"name": "terminal"}, confirmed=True).ok)
+        self.close.assert_not_called()
         self.assertFalse(control.execute_action("open_folder", {"bogus": 1}).ok)
         self.run_.assert_not_called()
         self.popen.assert_not_called()
@@ -130,7 +142,9 @@ class ControlTests(unittest.TestCase):
 
     def test_tools_match_actions(self):
         self.assertEqual({t["function"]["name"] for t in control.TOOLS},
-                         set(control.ACTIONS) - control.USER_ONLY)
+                         set(control.ACTIONS) - control.USER_ONLY - {
+                             # Answered without the model.
+                             "tell_time", "battery_level", "list_abilities", "search_youtube"})
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import io
 import time
 import asyncio
 import queue
-from collections import deque
+from collections import OrderedDict, deque
 import threading
 import wave
 import json
@@ -26,11 +26,16 @@ from pywebrtc_audio import AudioProcessor
 
 from arvis.control.computer_control import (
     ActionResult, MEMORY, REMINDERS, SETTINGS, TOOLS, USER_ONLY, clean_phrase,
-    execute_action, handle_command
+    execute_action, handle_command, is_app
 )
+from arvis.control import dictation
 from arvis.voice.wakephrases import PhraseListener, match_phrase
 from arvis.voice.wakeword import WakeWordDetector
+from arvis.voice import offline_voice
 from arvis.voice import speech
+from arvis.voice import hearing
+from arvis.voice import voiceprint
+from arvis.storage.arvis_settings import save_settings
 
 
 # ==================================================
@@ -90,6 +95,9 @@ MODEL = "openai/gpt-oss-120b"
 BACKUP_VOICE = "en-GB-RyanNeural"
 
 MAX_UTTERANCE_SECONDS = 15
+# People talk for longer when ARVIS types for them.
+MAX_DICTATION_SECONDS = 30
+DICTATION_QUIET_SECONDS = 90
 MAX_TOOL_ROUNDS = 4
 HISTORY_TURNS = 10
 CONFIRM_SECONDS = 30
@@ -101,6 +109,10 @@ FRAME_SIZE = RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SIZE * 2
 
 INTERRUPT_VAD_FRAMES = 12
+# Sound kept from before someone was heard, so the first word is whole.
+LEAD_FRAMES = 30
+# After ARVIS itself was heard, wait this long before listening for whispers.
+ECHO_FRAMES = 30
 END_SILENCE_FRAMES = 80
 # Longer than END_SILENCE_FRAMES, so the end of a sentence is always seen.
 CAPTURE_TAIL_FRAMES = 90
@@ -161,6 +173,9 @@ def toggle_awake():
 
     def toggle():
         global active, last_activity
+        if typing:
+            stop_typing()
+            return
         clear_queue(audio_queue)
         reset_wake_word()
         active = not active
@@ -215,6 +230,8 @@ def emit_idle_state():
         emit_ui_event("state", "TEXT ONLY")
     elif not microphone_enabled.is_set():
         emit_ui_event("state", "MIC OFF")
+    elif typing:
+        emit_ui_event("state", "TYPING")
     elif active:
         emit_ui_event("state", "LISTENING")
     else:
@@ -259,6 +276,28 @@ audio_processor = AudioProcessor(
     stream_delay_ms=40
 )
 
+# Noise removal takes whispers for noise, so they are looked for without it.
+quiet_processor = AudioProcessor(
+    sample_rate=RATE,
+    num_channels=CHANNELS,
+    high_pass_filter=True
+)
+
+# Notices quiet speech. None if its model couldn't be loaded.
+speech_detector = None
+
+
+def load_speech_detector():
+
+    global speech_detector
+
+    try:
+        speech_detector = hearing.load()
+    except Exception as error:
+        speech_detector = None
+        print("\nHEARING ERROR:", repr(error))
+        print("I'll only hear normal and loud voices until I'm restarted.")
+
 
 # ==================================================
 # PERSONALITY
@@ -296,6 +335,9 @@ CAPABILITIES:
 - When the user asks for something a tool can do, call the tool instead of describing it.
 - Never claim to have opened, closed, searched or changed anything unless the tool result says it worked.
 - Use look_up when an answer depends on recent facts, and never guess them. Say so if the results don't answer the question.
+- You can't lock, restart or shut down the laptop. They can say "lock my laptop" or "shut down the laptop".
+- You can't learn or check the user's voice yourself. They can say "learn my voice", "only listen to me" or "listen to everyone".
+- You can't turn on the camera. If the user wants to use hand gestures, tell them to say "turn on hand control", or "finger mouse" to move the pointer with a finger.
 - If a tool fails or no tool fits the request, say so honestly.
 - Your replies are read aloud, so write plain sentences with no markdown, lists or emoji.
 """
@@ -308,16 +350,23 @@ conversation. Say so only if the user asks for something that needs them.
 
 
 def system_message(backup=False):
-
-    now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+    """The same every time, because Groq doesn't count a beginning it has just
+    seen towards the free limit. That's why the time isn't in here."""
 
     return {
         "role": "system",
-        "content": (
-            f"{SYSTEM_INSTRUCTION}\nThe user's local time is {now}."
-            f"{BACKUP_NOTE if backup else MEMORY.as_prompt()}"
-        )
+        "content": SYSTEM_INSTRUCTION + (BACKUP_NOTE if backup else MEMORY.as_prompt())
     }
+
+
+def with_time(turn):
+    """Tell the model the time, next to the question."""
+
+    now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+    question = {
+        **turn[0], "content": f"{turn[0]['content']}\n\n(The user's local time is {now}.)"
+    }
+    return [question, *turn[1:]]
 
 
 # The conversation so far, without the system instruction.
@@ -337,12 +386,15 @@ def create_audio_callback():
     interrupt_counter = 0
     capture_active = False
     silence_remaining = 0
+    lead = deque(maxlen=LEAD_FRAMES)
+    since_echo = 0
 
     def audio_callback(in_data, frame_count, time_info, status):
 
         nonlocal interrupt_counter
         nonlocal capture_active
         nonlocal silence_remaining
+        nonlocal since_echo
 
         try:
 
@@ -372,6 +424,12 @@ def create_audio_callback():
             clean = audio_processor.process(near, far)
             clean = np.asarray(clean, dtype=np.int16)
 
+            detector = speech_detector if SETTINGS["hear_whispers"] else None
+            if detector:
+                quiet = np.asarray(
+                    quiet_processor.process(near, np.zeros_like(near)), dtype=np.int16)
+            since_echo = 0 if far.any() else since_echo + 1
+
             for start in range(0, len(clean) - FRAME_SIZE + 1, FRAME_SIZE):
 
                 frame = clean[start:start + FRAME_SIZE]
@@ -380,6 +438,15 @@ def create_audio_callback():
                 raw_bytes = near[start:start + FRAME_SIZE].tobytes()
 
                 is_speech = microphone_enabled.is_set() and vad.is_speech(frame_bytes, RATE)
+
+                # ARVIS's own voice would be heard too, so while it talks only
+                # a clear voice counts.
+                if detector:
+                    heard = detector.is_speech(quiet[start:start + FRAME_SIZE].tobytes())
+                    if not speaking_event.is_set() and since_echo > ECHO_FRAMES:
+                        is_speech = microphone_enabled.is_set() and heard
+                    raw_bytes = hearing.tag(raw_bytes, heard)
+                frame_bytes = hearing.tag(frame_bytes, is_speech)
 
                 # INTERRUPT DETECTION
 
@@ -401,6 +468,7 @@ def create_audio_callback():
                 if not active and SETTINGS["wake_word"] != "cloud":
 
                     capture_active = False
+                    lead.clear()
 
                     if microphone_enabled.is_set() and not speaking_event.is_set():
                         try:
@@ -413,8 +481,18 @@ def create_audio_callback():
                 # SPEECH CAPTURE
 
                 if is_speech:
+                    if not capture_active:
+                        for earlier in lead:
+                            if not audio_queue.full():
+                                audio_queue.put_nowait(earlier)
+                        lead.clear()
                     capture_active = True
                     silence_remaining = CAPTURE_TAIL_FRAMES
+                elif not capture_active and microphone_enabled.is_set() \
+                        and since_echo > ECHO_FRAMES:
+                    lead.append(frame_bytes)
+                else:
+                    lead.clear()
 
                 if capture_active:
 
@@ -522,6 +600,73 @@ async def request_voice(text, voice):
     return b"".join(audio_parts)
 
 
+# Short lines ARVIS has said before, such as "Yes? What do you need?".
+spoken_lines = OrderedDict()
+spoken_lock = threading.Lock()
+SPOKEN_LINES = 60
+SPOKEN_LENGTH = 80
+
+OFFLINE_SECONDS = 60
+offline_until = 0.0
+
+
+def get_speech(sentence):
+    """The sound of a sentence, ready to play."""
+
+    global offline_until
+
+    key = (SETTINGS["voice"], SETTINGS["voice_speed"], sentence)
+
+    with spoken_lock:
+        if key in spoken_lines:
+            spoken_lines.move_to_end(key)
+            return spoken_lines[key]
+
+    problem = None
+
+    if time.monotonic() >= offline_until:
+        try:
+            mp3_data = asyncio.run(
+                asyncio.wait_for(generate_voice(sentence), timeout=15)
+            )
+            sound = decode_tts_audio(mp3_data).tobytes() if mp3_data else b""
+            if len(sentence) <= SPOKEN_LENGTH and sound:
+                with spoken_lock:
+                    spoken_lines[key] = sound
+                    if len(spoken_lines) > SPOKEN_LINES:
+                        spoken_lines.popitem(last=False)
+            return sound
+        except Exception as error:
+            problem = error
+            print("\nTTS ERROR:", repr(error))
+
+    try:
+        sound = offline_voice.speak(sentence, SETTINGS["voice_speed"]).tobytes()
+    except Exception as error:
+        print("\nOFFLINE VOICE ERROR:", repr(error))
+        return b""
+
+    if problem is not None:
+        print("[VOICE] Using the voice built into Windows for a minute.")
+        offline_until = time.monotonic() + OFFLINE_SECONDS
+
+    return sound
+
+
+def prepare_replies():
+    """Get the answers to "Hey Jarvis" ready, so they come straight away."""
+
+    for line in (WAKE_REPLY, *SETTINGS["wake_phrases"].values()):
+        for sentence in split_sentences(line):
+            if shutdown_event.is_set() or time.monotonic() < offline_until:
+                return
+            get_speech(sentence)
+
+
+def split_sentences(text):
+    return re.split(r"(?<=[.!?])\s+", text)
+
+
 def decode_tts_audio(mp3_data):
 
     decoded = miniaudio.decode(
@@ -570,7 +715,7 @@ class SpeechSession:
     def feed(self, text):
 
         self.pending_text += text
-        parts = re.split(r"(?<=[.!?])\s+", self.pending_text)
+        parts = split_sentences(self.pending_text)
 
         for sentence in parts[:-1]:
             self._queue(sentence)
@@ -601,19 +746,15 @@ class SpeechSession:
 
                 try:
 
-                    mp3_data = asyncio.run(
-                        asyncio.wait_for(generate_voice(sentence), timeout=15)
-                    )
+                    sound = get_speech(sentence)
 
-                    if not mp3_data:
+                    if not sound:
                         continue
-
-                    pcm = decode_tts_audio(mp3_data)
 
                     with playback_lock:
                         if self.interrupted:
                             continue
-                        playback_buffer.extend(pcm.tobytes())
+                        playback_buffer.extend(sound)
 
                     emit_ui_event("state", "SPEAKING")
 
@@ -700,8 +841,15 @@ def remember(turn):
         del history[:starts[-HISTORY_TURNS]]
 
 
+# For "say that again".
+last_answer = ""
+
+
 def say(text, question=None):
     """Speak a fixed line without involving the language model."""
+
+    global last_answer
+    last_answer = text
 
     session = SpeechSession()
 
@@ -822,7 +970,7 @@ def backup_messages(turn, start):
 
     return [
         system_message(backup=True), *backup_history,
-        {"role": "user", "content": question}, *turn[start:]
+        *with_time([{"role": "user", "content": question}]), *turn[start:]
     ]
 
 
@@ -839,7 +987,7 @@ def request_reply(turn, allow_tools, backup_start):
 
     if not backup_start:
         return client.chat.completions.create(
-            model=MODEL, messages=[system_message(), *history, *turn],
+            model=MODEL, messages=[system_message(), *history, *with_time(turn)],
             tools=TOOLS, **options
         )
 
@@ -858,6 +1006,19 @@ def request_reply(turn, allow_tools, backup_start):
             **options
         }
     )
+
+
+def report_usage(chunk):
+    """Print what a request took from Groq's free limit."""
+
+    usage = getattr(getattr(chunk, "x_groq", None), "usage", None)
+
+    if not usage:
+        return
+
+    details = getattr(usage, "prompt_tokens_details", None)
+    reused = getattr(details, "cached_tokens", None) or 0
+    print(f"\n[GROQ] {usage.total_tokens} tokens, {reused} of them reused for free.")
 
 
 def stream_reply(turn, session, reply, allow_tools=True, backup_start=0):
@@ -879,6 +1040,8 @@ def stream_reply(turn, session, reply, allow_tools=True, backup_start=0):
 
             if session.interrupted:
                 break
+
+            report_usage(chunk)
 
             if not chunk.choices:
                 continue
@@ -991,6 +1154,8 @@ def ask_model(question, image=""):
 
     With an image, the vision model answers straight away instead.
     """
+
+    global last_answer
 
     session = SpeechSession()
     turn = [{"role": "user", "content": question}]
@@ -1127,6 +1292,7 @@ def ask_model(question, image=""):
         remember(turn)
 
     if answer:
+        last_answer = answer
         print("\nARVIS:", answer)
         emit_ui_event("assistant", answer)
 
@@ -1152,10 +1318,17 @@ def get_utterance(source=audio_queue, lead=()):
 
     vad = webrtcvad.Vad(3)
 
-    for frame in frames:
-        speech_frames += vad.is_speech(frame, RATE)
+    def is_speech(frame):
+        # The microphone side usually knows already.
+        speech_heard = getattr(frame, "speech", None)
+        return vad.is_speech(frame, RATE) if speech_heard is None else speech_heard
 
-    while len(frames) < MAX_UTTERANCE_SECONDS * 100:
+    for frame in frames:
+        speech_frames += is_speech(frame)
+
+    longest = MAX_DICTATION_SECONDS if typing else MAX_UTTERANCE_SECONDS
+
+    while len(frames) < longest * 100:
 
         # Typed messages should not have to wait for the microphone.
         if (shutdown_event.is_set() or not typed_command_queue.empty()
@@ -1169,7 +1342,7 @@ def get_utterance(source=audio_queue, lead=()):
 
         frames.append(frame)
 
-        if vad.is_speech(frame, RATE):
+        if is_speech(frame):
             speech_frames += 1
             silence_frames = 0
         else:
@@ -1291,6 +1464,11 @@ def tell_speech_limit():
 
 def transcribe_with_groq(samples):
 
+    # Make a quiet voice as loud as a normal one.
+    loudest = int(np.abs(samples.astype(np.int32)).max())
+    if 0 < loudest < 8000:
+        samples = (samples * min(hearing.MOST_GAIN, 8000 / loudest)).astype(np.int16)
+
     wav_buffer = io.BytesIO()
 
     with wave.open(wav_buffer, "wb") as wav:
@@ -1315,10 +1493,390 @@ def listen():
 
     samples = get_utterance()
 
-    if samples is None:
+    if samples is None or not is_user(samples):
         return ""
 
     return transcribe_audio(samples)
+
+
+# ==================================================
+# TYPING WHAT THE USER SAYS
+# ==================================================
+
+typing = None           # set while ARVIS types what it hears
+typing_problem = ""
+typing_until = 0.0
+
+
+def show_typing(problem=""):
+    """The little label on the screen, because the window is often hidden."""
+
+    global typing_problem
+
+    typing_problem = problem
+    emit_ui_event("typing", json.dumps({
+        "on": typing is not None, "problem": problem
+    }))
+
+
+def start_typing(app="", words=""):
+
+    global typing, typing_until, active
+
+    if not words and not audio_available:
+        say("I need a microphone to type what you say.")
+        return
+
+    if app:
+        result = execute_action("open_application", {"name": app})
+        if not result.ok:
+            say(result.message)
+            return
+
+    active = True
+    if not words:
+        say("Go ahead. Say stop typing when you're done.")
+
+    typing = dictation.Dictation()
+    typing_until = time.monotonic() + DICTATION_QUIET_SECONDS
+    show_typing()
+    emit_idle_state()
+
+    if words:
+        write_down(words)
+
+
+def stop_typing(message="Okay, I stopped typing."):
+
+    global typing
+
+    left, typing = typing.unwritten() if typing else "", None
+    show_typing()
+    if left:
+        message += f" This part isn't typed yet: {left}"
+    # Not out loud: the user is busy writing.
+    emit_ui_event("assistant", message)
+    emit_idle_state()
+
+
+def write_down(text):
+
+    global typing_until
+
+    typing_until = time.monotonic() + DICTATION_QUIET_SECONDS
+
+    # "Hey Jarvis, what time is it" is for ARVIS, not for the page.
+    match = WAKE_WORD.match(text.strip())
+    if match:
+        request = text.strip()[match.end():].strip(" ,.!?")
+        if request and not dictation.STOP.fullmatch(request.lower()):
+            handle_input(request)
+            if typing:
+                emit_idle_state()
+            return
+        text = request or text
+
+    go_on, problem = typing.hear(text)
+    if not go_on:
+        stop_typing()
+    elif problem != typing_problem:
+        show_typing(problem)
+
+
+def keep_typing():
+    """One round of listening while ARVIS types."""
+
+    global last_activity
+
+    last_activity = time.monotonic()
+
+    if not active:
+        stop_typing()
+        return
+
+    # The user may have clicked the right place by now.
+    if typing.waiting:
+        problem = typing.carry_on()
+        if problem != typing_problem:
+            show_typing(problem)
+
+    text = listen()
+
+    if text and typing and microphone_enabled.is_set():
+        write_down(text)
+    elif typing and time.monotonic() > typing_until:
+        stop_typing("I stopped typing, because I didn't hear anything for a while.")
+
+
+def handle_typing_command(text, phrase):
+    """Returns whether this was about typing what the user says."""
+
+    if typing and dictation.STOP.fullmatch(phrase):
+        stop_typing()
+        return True
+
+    match = dictation.START_WITH_WORDS.fullmatch(text)
+    if match:
+        start_typing(words=match.group("words"))
+        return True
+
+    match = dictation.START.fullmatch(clean_phrase(text))
+    if not match:
+        return False
+    app = re.sub(r"^(?:the|my)\s+|\s+(?:app|window)$", "", match.group("app") or "",
+                 flags=re.IGNORECASE)
+    if re.fullmatch(r"(?:this|that|it|there|here|(?:text )?box|this .+)", app, re.IGNORECASE):
+        app = ""
+    # "Write this in Hindi" is for the model.
+    if app and not is_app(app):
+        return False
+    start_typing(app)
+    return True
+
+
+# ==================================================
+# ONLY THE USER'S VOICE
+# ==================================================
+
+voice_model = None
+known_voice = None      # None until the user has practised
+practice = None         # set while the user is practising
+practice_until = 0.0
+forget_until = 0.0
+
+PRACTICE_SECONDS = 120  # without a word, practising ends
+# "Hey Jarvis" is short, so it is judged less strictly than what follows.
+WAKE_LENIENCY = 4
+
+LEARN_VOICE = re.compile(
+    r"(?:learn|train|save|record|recogni[sz]e|remember|practi[cs]e|set up) my voice(?: again)?"
+    r"|voice (?:training|practice|setup)"
+)
+LEARN_WHISPER = re.compile(
+    r"(?:learn|train|save|record|recogni[sz]e|remember|practi[cs]e|set up) "
+    r"my (?:whisper(?:s|ing)?(?: voice)?|low voice|quiet voice)(?: again)?"
+)
+LEARN_MORE = re.compile(r"learn (?:more of my voice|my voice (?:better|more))")
+ONLY_ME = re.compile(
+    r"(?:only|just) (?:listen|reply|respond|talk|answer) (?:only )?to (?:me|my voice)"
+    r"|(?:listen|reply|respond|talk|answer) (?:only|just) to (?:me|my voice)"
+    r"|(?:turn on|enable) (?:the )?voice lock"
+)
+EVERYONE = re.compile(
+    r"(?:listen|reply|respond|talk|answer) to (?:everyone|everybody|anyone|anybody)"
+    r"|(?:turn off|disable) (?:the )?voice lock"
+)
+FORGET_VOICE = re.compile(r"(?:forget|delete|erase) my voice(?:print)?")
+
+
+def load_known_voice():
+
+    global known_voice, voice_model
+
+    try:
+        known_voice = voiceprint.Voiceprint.load()
+        if known_voice and voice_model is None:
+            voice_model = voiceprint.VoiceModel(voiceprint.download())
+    except Exception as error:
+        known_voice = None
+        print("\nVOICE LOCK ERROR:", repr(error))
+
+    if SETTINGS["voice_lock"] and known_voice is None:
+        emit_ui_event(
+            "notice", "I couldn't load your voice, so I'll reply to everyone for now. "
+            "Say \"learn my voice\" to set it up again."
+        )
+
+
+def is_user(samples, leniency=0):
+    """Whether to listen to this. Always true while the voice lock is off."""
+
+    if not SETTINGS["voice_lock"] or known_voice is None or voice_model is None:
+        return True
+
+    strictness = SETTINGS["voice_strictness"] - leniency
+    whispered = False
+
+    try:
+        voice, seconds = voice_model.describe(samples)
+        same, score, needed = (False, 0.0, 1.0) if voice is None else known_voice.is_user(
+            voice, seconds, strictness)
+        # A whisper has no voice in it, so it only resembles other whispers.
+        if not same and hearing.is_whisper(samples):
+            voice, seconds = voice_model.describe(samples, True)
+            if voice is not None:
+                whispered = True
+                if known_voice.whispers:
+                    same, score, needed = known_voice.is_whispering_user(
+                        voice, seconds, strictness)
+        if voice is None:
+            return False
+    except Exception as error:
+        print("\nVOICE LOCK ERROR:", repr(error))
+        return True
+
+    print(f"\n[VOICE] {'You' if same else 'Someone else'}: "
+          f"{score:.2f} (needs {needed:.2f}, {seconds:.1f} seconds"
+          f"{', whispered' if whispered else ''})")
+    if not same:
+        emit_ui_event("stranger")
+        if whispered and not known_voice.whispers:
+            tell_about_whispers()
+    return same
+
+
+whispers_told = False
+
+
+def tell_about_whispers():
+
+    global whispers_told
+
+    if not whispers_told:
+        whispers_told = True
+        emit_ui_event(
+            "notice", "I heard a whisper, but I can't tell if it was you. Say or type "
+            "\"learn my whisper\" once, and I'll know it from then on."
+        )
+
+
+def show_practice(problem="", **more):
+    emit_ui_event("practice", json.dumps({**practice.prompt(), "problem": problem, **more}))
+
+
+def start_practice(more=False, whispers=False):
+
+    global practice, practice_until, voice_model, active
+
+    if not audio_available:
+        say("I need a microphone to learn your voice.")
+        return
+    try:
+        if voice_model is None:
+            emit_ui_event("practice", json.dumps({"loading": True}))
+            voice_model = voiceprint.VoiceModel(voiceprint.download())
+    except Exception as error:
+        print("\nVOICE LOCK ERROR:", repr(error))
+        emit_ui_event("practice", json.dumps({"closed": True}))
+        say("I couldn't download the voice model. Check your internet and try again.")
+        return
+
+    practice = voiceprint.Practice(
+        voice_model, known_voice if more or whispers else None, whispers)
+    practice_until = time.monotonic() + PRACTICE_SECONDS
+    active = True  # so the microphone is recorded
+    clear_queue(audio_queue)
+    show_practice()
+    emit_idle_state()
+
+
+def ask_for_practice(more=False):
+    window_requests.put(lambda: start_practice(more))
+
+
+def cancel_practice():
+    """The practice window was closed."""
+
+    def cancel():
+        global practice
+        if practice:
+            practice = None
+            clear_queue(audio_queue)
+            print("\n[VOICE] Practice was cancelled. Nothing was changed.")
+
+    window_requests.put(cancel)
+
+
+def practise():
+    """Record one practice sentence. Only the numbers from it are kept."""
+
+    global practice, practice_until, known_voice, last_activity
+
+    last_activity = time.monotonic()
+    samples = get_utterance()
+
+    if practice is None:
+        return
+
+    if samples is None or not microphone_enabled.is_set():
+        if time.monotonic() > practice_until:
+            practice = None
+            emit_ui_event("practice", json.dumps({"closed": True}))
+            say("I stopped the voice practice, because I didn't hear anything.")
+        return
+
+    practice_until = time.monotonic() + PRACTICE_SECONDS
+    # Never sent to Groq: without the laptop's own model this check is skipped.
+    problem = practice.offer(
+        samples, speech_recognizer.transcribe if speech_recognizer else None)
+
+    if not practice.done:
+        show_practice(problem or "")
+        return
+
+    whispers = practice.whispers
+    learned, practice = practice.print, None
+    learned.last_heard = time.monotonic()
+    learned.save()
+    known_voice = learned
+    print(f"\n[VOICE] Learned from {len(learned.sentences)} sentences and "
+          f"{len(learned.phrases)} short phrases. Steadiness {learned.steadiness():.2f}")
+    emit_ui_event("practice", json.dumps({"closed": True}))
+    if whispers:
+        say("Got it, I know your whisper now.")
+        return
+    set_voice_lock(True, "Got it, I know your voice now. From now on I'll only reply to you."
+                   + ("" if learned.whispers else " If you whisper too, say learn my whisper."))
+
+
+def set_voice_lock(on, message):
+
+    SETTINGS["voice_lock"] = on
+    try:
+        save_settings({"voice_lock": on})
+    except (OSError, ValueError) as error:
+        message += f" I couldn't save that for next time, though. {error}"
+    say(message)
+
+
+def handle_voice_command(phrase):
+    """Returns whether the phrase was about the user's voice."""
+
+    global known_voice, forget_until
+
+    if LEARN_WHISPER.fullmatch(phrase):
+        if known_voice is None:
+            say("I already hear whispers. I only need to learn yours if you want me to "
+                "reply to nobody else. For that, say learn my voice first.")
+        else:
+            start_practice(whispers=True)
+    elif LEARN_MORE.fullmatch(phrase) and known_voice:
+        start_practice(more=True)
+    elif LEARN_VOICE.fullmatch(phrase) or LEARN_MORE.fullmatch(phrase):
+        start_practice()
+    elif ONLY_ME.fullmatch(phrase):
+        if known_voice is None:
+            say("I don't know your voice yet. Say learn my voice first.")
+        else:
+            set_voice_lock(True, "Okay, I'll only reply to your voice.")
+    elif EVERYONE.fullmatch(phrase):
+        set_voice_lock(False, "Okay, I'll reply to everyone.")
+    elif FORGET_VOICE.fullmatch(phrase):
+        if known_voice is None:
+            say("I don't have your voice saved.")
+        elif time.monotonic() > forget_until:
+            forget_until = time.monotonic() + CONFIRM_SECONDS
+            say("That erases what I learned, and I'll reply to everyone. "
+                "Say forget my voice once more to do it.")
+        else:
+            forget_until = 0.0
+            known_voice = None
+            if os.path.exists(voiceprint.PRINT_FILE):
+                os.remove(voiceprint.PRINT_FILE)
+            set_voice_lock(False, "I've forgotten your voice.")
+    else:
+        return False
+    return True
 
 
 # ==================================================
@@ -1427,6 +1985,11 @@ def wait_for_wake_word():
     wake_detector.heard(audio[len(lead):len(lead) + RATE * 6 // 10])
     score = max(score, wake_detector.score)
 
+    if not is_user(audio, WAKE_LENIENCY):
+        reset_wake_word()
+        emit_idle_state()
+        return None
+
     text = transcribe_audio(audio)
     match = WAKE_CONFIRMED.search(text)
     command = None
@@ -1470,7 +2033,8 @@ def check_wake_phrases(frames):
         text = speech_recognizer.transcribe(np.frombuffer(burst, dtype=np.int16))
         phrase = match_phrase(text, SETTINGS["wake_phrases"])
 
-        if phrase and microphone_enabled.is_set():
+        if phrase and microphone_enabled.is_set() \
+                and is_user(np.frombuffer(burst, dtype=np.int16), WAKE_LENIENCY):
             print(f"\n[WAKE WORD] Heard the phrase {phrase!r}.")
             reset_wake_word()
             return text, "", SETTINGS["wake_phrases"][phrase]
@@ -1497,22 +2061,36 @@ def remove_wake_word(text):
 
 SLEEP_PHRASES = {
     "go to sleep", "switch off", "deafen", "deafen yourself", "goodbye",
-    "standby", "standby mode", "go to standby", "stop listening"
+    "standby", "standby mode", "go to standby", "stop listening", "sleep",
+    "good night", "goodnight", "bye", "bye bye"
 }
 
 RESET_PHRASES = {
     "reset memory", "reset your memory", "clear memory", "clear your memory"
 }
 
-YES_PHRASES = {
-    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "do it",
-    "go ahead", "yes do it", "yes go ahead", "yes close it", "close it"
-}
+# One or more of these, such as "yes, sure, go ahead".
+YES = re.compile(
+    r"(?:(?:yes|yeah|yep|yup|sure|ok|okay|confirm|do it|do that|go ahead|please|"
+    r"(?:close|shut|restart|delete|click|erase) (?:it|them|that)|shut down|restart)\b ?)+"
+)
 
 NO_PHRASES = {
     "no", "nope", "nah", "cancel", "stop", "don't", "never mind", "nevermind",
     "leave it", "no don't", "no thanks", "forget it"
 }
+
+# Said to make ARVIS quiet, so there is nothing to answer.
+QUIET = re.compile(
+    r"(?:(?:ok|okay|no|please|just) )*(?:stop(?: it| talking| speaking| there)?|"
+    r"(?:shut|zip) (?:up|it)|(?:be )?quiet|shush|silence|enough|that's enough|"
+    r"cancel|never ?mind|forget it)(?: (?:now|stop|please))*"
+)
+
+AGAIN = re.compile(
+    r"(?:can you )?(?:repeat|say) (?:that|it)(?: again)?|repeat(?: again)?|come again"
+    r"|what did you (?:just )?say|(?:sorry )?i didn't (?:hear|catch) (?:you|that|it)"
+)
 
 # Actions the user has been asked to confirm: (name, arguments).
 pending_actions = []
@@ -1552,13 +2130,29 @@ def handle_input(text, typed=False):
     # Anything other than a clear yes cancels the pending action.
     actions = take_pending_actions()
 
-    if actions and phrase in YES_PHRASES:
+    if actions and YES.fullmatch(phrase):
         done = [execute_action(name, args, confirmed=True) for name, args in actions]
         say(" ".join(result.message for result in done), question=text)
         return
 
     if actions and phrase in NO_PHRASES:
         say("Okay, I'll leave it alone.", question=text)
+        return
+
+    if handle_typing_command(text, phrase):
+        return
+
+    if QUIET.fullmatch(phrase):
+        emit_ui_event("assistant", "Okay.")
+        emit_idle_state()
+        return
+
+    if AGAIN.fullmatch(phrase) and last_answer:
+        say(last_answer)
+        return
+
+    if re.fullmatch(r"(?:(?:hey|hi|hello|ok|okay) )?(?:jarvis|jervis|arvis)?", phrase):
+        say(WAKE_REPLY)
         return
 
     if phrase in SLEEP_PHRASES:
@@ -1573,6 +2167,9 @@ def handle_input(text, typed=False):
             "Fresh start. I've cleared this conversation, but I still have the "
             "facts I saved. Say forget everything to erase those too."
         )
+        return
+
+    if handle_voice_command(phrase):
         return
 
     result = handle_command(text)
@@ -1620,7 +2217,7 @@ def run_once():
         pass
 
     limit = SETTINGS["auto_sleep_minutes"] * 60
-    if active and limit > 0 and time.monotonic() - last_activity > limit:
+    if active and not practice and limit > 0 and time.monotonic() - last_activity > limit:
         active = False
         reset_wake_word()
         emit_idle_state()
@@ -1640,6 +2237,14 @@ def run_once():
         return
 
     if not audio_available:
+        return
+
+    if practice:
+        practise()
+        return
+
+    if typing:
+        keep_typing()
         return
 
     if not active and SETTINGS["wake_word"] != "cloud":
@@ -1681,7 +2286,7 @@ def run_once():
             handle_input(command)
         else:
             emit_ui_event("user", text)
-            say("Yes? What do you need?")
+            say(WAKE_REPLY)
 
         last_activity = time.monotonic()
 
@@ -1746,7 +2351,9 @@ def start_arvis(patient=False):
     print("(cloud)" if SETTINGS["wake_word"] == "cloud" else "(on this laptop)")
 
     load_wake_word()
+    load_speech_detector()
     start_loading_speech()
+    load_known_voice()
 
     print("\nInitializing audio engine...")
 
@@ -1754,6 +2361,7 @@ def start_arvis(patient=False):
 
         pa, stream = open_audio(patient)
         audio_available = True
+        threading.Thread(target=prepare_replies, daemon=True).start()
         print("Audio engine ready. Say 'Hey Jarvis' to activate me.\n")
 
     except Exception as error:

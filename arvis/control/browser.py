@@ -31,13 +31,20 @@ AUTOMATION = "{ff48dba4-60ef-4201-aa87-54103eef594e}"
 
 # Numbers from Microsoft's UI Automation documentation.
 NAME, KIND, AREA, PASSWORD, ROLE, HEADING = 30005, 30003, 30001, 30019, 30101, 30173
-INVOKE, SCROLL_ITEM = 10000, 10017
+INVOKE, SCROLL_ITEM, SELECT = 10000, 10017, 10010
+SELECTED = 30079
 DESCENDANTS = 4
 BUTTON, CHECKBOX, COMBOBOX, EDIT, LINK, MENU_ITEM, RADIO, TAB, TEXT, DOCUMENT = (
     50000, 50002, 50003, 50004, 50005, 50011, 50013, 50019, 50020, 50030
 )
 CLICKABLE = (BUTTON, CHECKBOX, COMBOBOX, EDIT, LINK, MENU_ITEM, RADIO, TAB)
 BOXES = (EDIT, COMBOBOX)
+
+# Typing letters while one of these is selected would press shortcuts: buttons,
+# links, lists, menus, tabs, trees and tables.
+NOT_FOR_TEXT = {50000, 50002, 50005, 50006, 50007, 50008, 50009, 50010, 50011, 50012, 50013,
+                50014, 50015, 50018, 50019, 50021, 50023, 50024, 50028, 50029, 50031, 50035,
+                50036, 50037}
 
 LOAD_SECONDS = 4        # after opening a page
 REACT_SECONDS = 1.5     # after a click
@@ -85,6 +92,7 @@ _automation = None
 
 _ready_at = 0.0         # when the page should have finished loading
 _waiting = None         # the item the user still has to say yes to
+_closing = []           # the tabs the user still has to say yes to
 _numbered = []
 _numbered_until = 0.0
 
@@ -160,12 +168,13 @@ def _extra(item, number):
         return None
 
 
-def _fetch(automation, page):
+def _fetch(automation, page, wanted=None):
     """Get everything in one request, which is many times faster."""
     request = automation.CreateCacheRequest()
     for number in (NAME, KIND, AREA, ROLE, HEADING):
         request.AddProperty(number)
-    found = page.FindAllBuildCache(DESCENDANTS, _wanted(automation), request)
+    found = page.FindAllBuildCache(
+        DESCENDANTS, wanted or _wanted(automation), request)
     elements = [found.GetElement(i) for i in range(found.Length)]
     return [
         (item, item.CachedName, item.CachedControlType, item.CachedBoundingRectangle,
@@ -339,6 +348,153 @@ def click_waiting():
     return item.name
 
 
+# ==================================================
+# TABS
+# ==================================================
+
+def _tabs(window):
+    """The browser's own tabs, in order. Pages can have tabs too, so skip those."""
+    automation = _load()
+    root = automation.ElementFromHandle(window)
+    page = _page(automation, root)
+    wanted = automation.CreatePropertyCondition(KIND, TAB)
+
+    def read(part):
+        return [
+            Item(" ".join((name or "").split()), kind,
+                 (spot.left, spot.top, spot.right, spot.bottom), element)
+            for element, name, kind, spot, _, _ in _fetch(automation, part, wanted)
+            if kind == TAB
+        ]
+
+    inside = {(item.name, item.area) for item in read(page)} if page else set()
+    return [item for item in read(root) if (item.name, item.area) not in inside]
+
+
+def _is_selected(tab):
+    try:
+        return bool(tab.element.GetCurrentPropertyValue(SELECTED))
+    except COMError:
+        return False
+
+
+def _select(tab):
+    """Go to a tab, and make sure it worked."""
+
+    def pick():
+        found = _ability(tab, SELECT, "IUIAutomationSelectionItemPattern")
+        if found:
+            found.Select()
+
+    def press():
+        found = _ability(tab, INVOKE, "IUIAutomationInvokePattern")
+        if found:
+            found.Invoke()
+
+    def use_mouse():
+        # Tabs move when another one closes, so look again.
+        spot = tab.element.CurrentBoundingRectangle
+        tab.area = (spot.left, spot.top, spot.right, spot.bottom)
+        if spot.right > spot.left and _visible(win.area(window), [tab]):
+            win.click(BROWSERS, *tab.middle)
+
+    window = win.find_window(BROWSERS)
+    for way in (lambda: None, pick, press, use_mouse):
+        try:
+            way()
+        except COMError:
+            continue
+        if win.wait(lambda: _is_selected(tab), 0 if _is_selected(tab) else 0.6):
+            return
+    raise NothingFound
+
+
+def _find_tab(tabs, name, number):
+    if number:
+        if not tabs or number > len(tabs):
+            raise NothingFound
+        return tabs[number - 1 if number > 0 else -1]
+    # If the tab in use fits, that is the one they mean.
+    tab = best_match([tab for tab in tabs if _is_selected(tab)], name)
+    tab = tab or best_match(tabs, name)
+    if tab is None:
+        raise NothingFound
+    return tab
+
+
+@_in_worker
+def go_to_tab(name="", number=0):
+    tabs = _tabs(_window())
+    if not name:
+        _select(_find_tab(tabs, name, number))
+    else:
+        # Already on one? Then they want the next one that fits.
+        others = [tab for tab in tabs if not _is_selected(tab)]
+        tab = best_match(others, name) or best_match(tabs, name)
+        if tab is None:
+            raise NothingFound
+        _select(tab)
+    page_changed(REACT_SECONDS)
+
+
+def _close(tabs, back_to=None):
+    for tab in tabs:
+        _select(tab)
+        win.press(BROWSERS, *SHORTCUTS["close tab"])
+        time.sleep(0.3)
+    if back_to is not None and back_to not in tabs:
+        try:
+            _select(back_to)
+        except NothingFound:
+            pass  # the tabs are closed, which is what matters
+    page_changed(REACT_SECONDS)
+
+
+@_in_worker
+def close_tab(name="", number=0):
+    """Close one tab, then return to the one that was in use."""
+    tabs = _tabs(_window())
+    current = next((tab for tab in tabs if _is_selected(tab)), None)
+    _close([_find_tab(tabs, name, number)], current)
+
+
+@_in_worker
+def choose_tabs(which):
+    """Pick several tabs to close: "all", "others", or words in their name.
+
+    Returns how many. close_chosen() closes them once the user agrees.
+    """
+    global _closing
+    tabs = _tabs(_window())
+    if which == "others":
+        # Without knowing which one is in use, that would close too much.
+        if not any(_is_selected(tab) for tab in tabs):
+            raise NothingFound
+        _closing = [tab for tab in tabs if not _is_selected(tab)]
+    elif which == "all":
+        _closing = tabs
+    else:
+        words = _plain(which)
+        _closing = [tab for tab in tabs if words and f" {words} " in f" {_plain(tab.name)} "]
+    if not _closing:
+        raise NothingFound
+    return len(_closing)
+
+
+@_in_worker
+def close_chosen():
+    global _closing
+    chosen, _closing = _closing, []
+    if not chosen:
+        raise NothingFound
+    tabs = _tabs(_window())
+    current = next((tab for tab in tabs if _is_selected(tab)), None)
+    if current and any(tab.name == current.name and tab.area == current.area for tab in chosen):
+        current = None
+    _close(chosen, current)
+    return len(chosen)
+
+
 def _check_box():
     """Make sure typing goes into a normal text box on the page."""
     focused = _load().GetFocusedElement()
@@ -346,6 +502,30 @@ def _check_box():
         raise NothingFound
     if focused.CurrentIsPassword:
         raise PasswordBox
+
+
+@_in_worker
+def typing_place(program):
+    """What is selected in the app in front: "box", "password", "no" or "unknown"."""
+    try:
+        focused = _load().GetFocusedElement()
+        kind = focused.CurrentControlType if focused else None
+        password = bool(focused.CurrentIsPassword) if focused else False
+    except Exception as error:  # Windows can't tell, which happens in many ways
+        print(f"\n[TYPING] {error!r}")
+        kind, password = None, False
+
+    if password:
+        return "password"
+    if kind in BOXES:
+        return "box"
+    # On a web page, or in a folder, every letter can be a shortcut.
+    if program in BROWSERS or program == "explorer.exe":
+        return "no"
+    # A cell in Excel is part of a table, but made for typing.
+    if kind in NOT_FOR_TEXT and program != "excel.exe":
+        return "no"
+    return "unknown"
 
 
 @_in_worker
